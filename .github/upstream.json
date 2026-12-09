@@ -22,7 +22,9 @@
     "internal/diff/relocation.go",
     "internal/diff/resolver.go",
     "internal/diff/workspace.go",
+    "internal/reviewtask/task.go",
     "internal/reviewtask/tools.go",
-    "internal/tool/code_comment.go"
+    "internal/tool/code_comment.go",
+    "internal/tool/code_search.go"
   ]
 }

@@ -46,13 +46,15 @@ native.py plan --out $OUT --repo <repo> [--from <base> [--to <head>] | --commit 
 - Targets as in `ocr`: a branch or PR is `--from <base>` (merge-base taken) `--to <head>`; the
   working tree is no flags; one commit is `--commit` (a root commit is diffed against the empty tree).
 - `--background-file` / `--background`: requirements or ticket text, handed to `ocr delegate
-  preview`, which sanitises and wraps it as OCR does (8000-character limit). In commit mode it
-  defaults to the commit message.
+  preview`, which sanitises and wraps it as OCR does (8000-character limit). A relative
+  `--background-file` is read from the repository root, as in OCR; pass an absolute path for a file
+  elsewhere. In commit mode the background defaults to the commit message.
 - `--rule`: an OCR rule file. A team rulebook belongs here, not in the background:
   `{"rules": [{"path": "**/*", "rule": "/abs/path/code-rules.md", "merge_system_rule": true}]}`.
   The project's `.opencodereview/rule.json` and the global one apply as in OCR.
 - `--effort`: review rounds per group, 1 / 2 (default) / 3.
-- `--language`: the language reviewers answer in (OCR's language setting), English by default.
+- `--language`: the language reviewers answer in (OCR's language setting): `OCR_LANGUAGE` if set,
+  else English.
 - `--list-excluded` (not OCR, off by default): also list excluded tests, docs, user-excluded and
   too-large files in each reviewer's "other changed files".
 
@@ -110,7 +112,7 @@ available and asked for, use it. Fix code only when the user asked for "review a
 ## Notes
 
 - `prompts/` holds OCR's prompts and tool definitions verbatim (Apache-2.0,
-  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at e74f2c6). Never edit them; the
+  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at c232cea, v1.14.10). Never edit them; the
   Claude mapping lives only in the `<harness>` blocks `native.py` appends.
 - Where this differs from OCR, and why: README.md, "What differs from OCR's native mode".
 - Coverage is the point: never drop a group silently, never stop after the first serious finding.

@@ -9,7 +9,7 @@ What OCR's CLI can do, it does: `ocr delegate preview` picks the files and resol
 background (sanitised and wrapped), `ocr delegate rule` resolves the rules (including a
 `--rule` file). Everything OCR does not expose as a command (diff text, grouping, prompt
 rendering, positioning, round bookkeeping) is ported from its Go source at commit
-e74f2c6 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
+c232cea, release v1.14.10 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
 follows. Prompts in prompts/ are OCR's, verbatim.
 
   native.py plan     --out DIR [--repo P] [--from REF [--to REF] | --commit SHA]
@@ -33,7 +33,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = os.path.join(HERE, "prompts")
-PINNED = "e74f2c6"
+PINNED = "c232cea"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 # OCR constants (task_template.json, grouping.go, util.go, agent.go).
@@ -59,6 +59,7 @@ REASONS = {"default_path": "OCR's default excludes (tests, fixtures, build outpu
            "unsupported_ext": "file type OCR does not review (docs, data, images)",
            "user_exclude": "excluded by --exclude or a rule file",
            "provider_directory": "vendored or dependency directory",
+           "gitignore": "matched by the repository's .gitignore",
            "binary": "binary file", "secret_exclude": "secrets file", "deleted": "deleted",
            "too_large": "diff over OCR's 160,000-token limit"}
 
@@ -369,7 +370,13 @@ def new_content(state, path):
 # ---------- plan ----------
 
 def cmd_plan(a):
+    # shared.go: resolveWorkingDir anchors a review to the repository's top level, so a
+    # subdirectory --repo still reads changed files at their repository-relative paths.
     repo = os.path.abspath(os.path.expanduser(a.repo))
+    top = git(repo, "rev-parse", "--show-toplevel", check=False)
+    if not top or not top.strip():
+        sys.exit(f"{repo} is not a git repository with a work tree")
+    repo = os.path.normpath(top.strip())
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
     flags = []
@@ -384,7 +391,8 @@ def cmd_plan(a):
         common += ["--rule", os.path.abspath(os.path.expanduser(a.rule))]
     pv_flags = []
     if a.background_file:
-        pv_flags = ["--background-file", os.path.abspath(os.path.expanduser(a.background_file))]
+        # shared_flags.go: a relative --background-file resolves from the repository root.
+        pv_flags = ["--background-file", os.path.join(repo, os.path.expanduser(a.background_file))]
     elif a.background:
         pv_flags = ["--background", a.background]
     preview = run_json(["ocr", "delegate", "preview"] + common + pv_flags, repo)
@@ -711,7 +719,14 @@ def adapter(state, out, out_file):
                 else f"`git --no-pager show {to}:<path>` (the working tree is NOT the reviewed version)")
     old = ("the old side is an empty tree (no files)" if base == EMPTY_TREE
            else f"`git --no-pager show {base}:<path>`")
-    grep_new = "" if state["reads_tree"] else f", or `git grep -n <text> {to}`"
+    # tool/code_search.go: buildGrepArgs. OCR runs `git grep -I -n`, -i unless case_sensitive, and -F
+    # (literal, the default) unless use_perl_regexp, then -P. Claude's Grep is always a regex, so
+    # the reviewer runs the same git grep instead.
+    grep = "`git --no-pager grep -I -n [-i] (-F | -P) -e <search_text>"
+    grep_new = (f"{grep} --untracked -- <file_patterns>` (working tree)" if state["reads_tree"]
+                else f"{grep} {to} -- <file_patterns>`")
+    grep_old = ("nothing to search (empty tree)" if base == EMPTY_TREE
+                else f"{grep} {base} -- <file_patterns>`")
     return f"""<harness>
 You run inside Claude Code in place of Open Code Review's tool loop. The task above is unchanged. These are
 the tools OCR gives you, verbatim, followed by how to call each one here.
@@ -719,7 +734,9 @@ the tools OCR gives you, verbatim, followed by how to call each one here.
 {tools}
 How to call them here (repository {repo}; run commands from there):
 - file_read: side new: {new_read}; side old: {old}.
-- code_search: Grep (side new{grep_new}); side old: `git grep -n <text> {base}`.
+- code_search: run git grep as OCR does: -i unless case_sensitive is true; -F (literal text, the default)
+  unless use_perl_regexp is true, then -P; omit `-- <file_patterns>` when there are none. Side new:
+  {grep_new}; side old: {grep_old}. Exit status 1 with no output means no matches.
 - file_find: Glob (side new); side old: `git ls-tree -r --name-only {base}`.
 - file_read_diff: look the path up in {out}/diffmap.json and Read the file it names (any changed file in this run).
 - code_comment: each comment becomes one object in "comments" of your answer file, with exactly the fields of
@@ -1157,7 +1174,8 @@ def main():
     pl.add_argument("--effort", choices=list(ROUNDS), default="medium")
     pl.add_argument("--model", choices=["opus", "sonnet"], default="opus")
     pl.add_argument("--list-excluded", action="store_true")
-    pl.add_argument("--language", default="English")
+    # shared.go: configuredLanguage falls back to OCR_LANGUAGE when no language is configured.
+    pl.add_argument("--language", default=os.environ.get("OCR_LANGUAGE", "").strip() or "English")
     for name in ("groups", "report"):
         s1 = sub.add_parser(name)
         s1.add_argument("--out", required=True)

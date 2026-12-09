@@ -42,7 +42,9 @@ A team rulebook goes in an OCR rule file, as in OCR:
 Necessary, because the model is a Claude Code subagent rather than an API call:
 
 - **Tool calls.** The subagent gets OCR's tool definitions verbatim plus a short mapping
-  onto Claude Code's tools (Read, Grep, Glob, git). It writes its `code_comment` calls
+  onto Claude Code's tools (Read, Glob, git). `code_search` runs the same `git grep` OCR
+  runs (literal by default, `-P` for `use_perl_regexp`), since Claude's Grep is always a
+  regular expression. It writes its `code_comment` calls
   and its `task_done` state into one JSON answer file instead of calling tools.
 - **Turn budget.** There is no hard 100-call counter or forced final round; the subagent is
   given OCR's final-round message to apply when it nears about 100 calls.
