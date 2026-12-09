@@ -74,6 +74,16 @@ Choices, each off or presentation-only unless you ask:
 - **Extra check** (only when asked): a subagent re-checks critical and high findings against
   the code; rejected findings are listed apart and OCR's original severity is kept.
 
+## Keeping up with OCR
+
+`native.py` follows OCR at the commit in `PINNED`. A daily GitHub Action
+(`.github/workflows/upstream-check.yml`) compares that pin with OCR's newest release and,
+when the release changes a file we copy (prompts, `tools.json`) or port (the Go files in
+`.github/upstream.json`), opens an `upstream-update` issue with the diffs and a porting
+checklist. One issue per release; a newer one closes the older. When `native.py` starts
+following another upstream file, add it to `.github/upstream.json`. Run it by hand from the
+Actions tab (tick "dry run" to only print the issue).
+
 ## Licence and attribution
 
 Apache License 2.0 ([LICENSE](LICENSE)). The prompts and tool definitions are Open Code

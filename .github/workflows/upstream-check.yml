@@ -1,0 +1,37 @@
+name: Upstream check
+
+# Daily: when an Open Code Review release changes a file we copy (prompts,
+# tools.json) or port (Go code native.py follows) since PINNED in native.py,
+# open an issue with the diffs (one issue per release).
+on:
+  schedule:
+    - cron: "41 6 * * *" # 06:41 UTC every day
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the issue in the log instead of opening it"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Clone upstream (history and tags, file contents on demand)
+        run: git clone --quiet --filter=blob:none --no-checkout https://github.com/alibaba/open-code-review.git "$RUNNER_TEMP/upstream"
+      - name: Check upstream for changes to the files we follow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_REPO: ${{ github.repository }}
+          UPSTREAM_DIR: ${{ runner.temp }}/upstream
+          DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
+        run: node .github/upstream-check.mjs

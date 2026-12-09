@@ -1,0 +1,28 @@
+{
+  "_readme": "The Open Code Review files this skill copies or ports. Read daily by upstream-check.mjs: when an upstream release changes any of them since PINNED in native.py, it opens an issue. Add a path here when native.py starts following another upstream file. Our prompts/ files are watched automatically (prompts/X.md follows promptsDir/X.md).",
+  "repo": "alibaba/open-code-review",
+  "promptsDir": "internal/config/template/prompts",
+  "copied": {
+    "prompts/tools.json": "internal/config/toolsconfig/tools.json"
+  },
+  "ported": [
+    "cmd/opencodereview/delegate_cmd.go",
+    "cmd/opencodereview/git.go",
+    "internal/model/preview.go",
+    "internal/agent/agent.go",
+    "internal/agent/grouping.go",
+    "internal/agent/selection.go",
+    "internal/agent/util.go",
+    "internal/config/template/template.go",
+    "internal/config/toolsconfig/comparison.go",
+    "internal/diff/comparison.go",
+    "internal/diff/git.go",
+    "internal/diff/parser.go",
+    "internal/diff/quotedpath.go",
+    "internal/diff/relocation.go",
+    "internal/diff/resolver.go",
+    "internal/diff/workspace.go",
+    "internal/reviewtask/tools.go",
+    "internal/tool/code_comment.go"
+  ]
+}
