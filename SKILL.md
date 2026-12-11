@@ -112,7 +112,7 @@ available and asked for, use it. Fix code only when the user asked for "review a
 ## Notes
 
 - `prompts/` holds OCR's prompts and tool definitions verbatim (Apache-2.0,
-  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at c232cea, v1.14.10). Never edit them; the
+  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at 3e206f4, v1.14.11). Never edit them; the
   Claude mapping lives only in the `<harness>` blocks `native.py` appends.
 - Where this differs from OCR, and why: README.md, "What differs from OCR's native mode".
 - Coverage is the point: never drop a group silently, never stop after the first serious finding.

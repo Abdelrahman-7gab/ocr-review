@@ -9,7 +9,7 @@ What OCR's CLI can do, it does: `ocr delegate preview` picks the files and resol
 background (sanitised and wrapped), `ocr delegate rule` resolves the rules (including a
 `--rule` file). Everything OCR does not expose as a command (diff text, grouping, prompt
 rendering, positioning, round bookkeeping) is ported from its Go source at commit
-c232cea, release v1.14.10 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
+3e206f4, release v1.14.11 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
 follows. Prompts in prompts/ are OCR's, verbatim.
 
   native.py plan     --out DIR [--repo P] [--from REF [--to REF] | --commit SHA]
@@ -21,6 +21,7 @@ follows. Prompts in prompts/ are OCR's, verbatim.
   native.py filter   --out DIR --group N --round R
   native.py apply    --out DIR --group N --round R [--response FILE]
   native.py report   --out DIR [--verdicts FILE]
+  native.py search   --out DIR [--side new|old] [--case-sensitive] [--perl] [--pattern GLOB ...] -- TEXT
 """
 import argparse
 import datetime
@@ -33,7 +34,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = os.path.join(HERE, "prompts")
-PINNED = "c232cea"
+PINNED = "3e206f4"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 # OCR constants (task_template.json, grouping.go, util.go, agent.go).
@@ -719,14 +720,10 @@ def adapter(state, out, out_file):
                 else f"`git --no-pager show {to}:<path>` (the working tree is NOT the reviewed version)")
     old = ("the old side is an empty tree (no files)" if base == EMPTY_TREE
            else f"`git --no-pager show {base}:<path>`")
-    # tool/code_search.go: buildGrepArgs. OCR runs `git grep -I -n`, -i unless case_sensitive, and -F
-    # (literal, the default) unless use_perl_regexp, then -P. Claude's Grep is always a regex, so
-    # the reviewer runs the same git grep instead.
-    grep = "`git --no-pager grep -I -n [-i] (-F | -P) -e <search_text>"
-    grep_new = (f"{grep} --untracked -- <file_patterns>` (working tree)" if state["reads_tree"]
-                else f"{grep} {to} -- <file_patterns>`")
-    grep_old = ("nothing to search (empty tree)" if base == EMPTY_TREE
-                else f"{grep} {base} -- <file_patterns>`")
+    # tool/code_search.go: the reviewer runs OCR's code_search through `native.py search` (cmd_search),
+    # which gives OCR's own output: validation, match limit, long-line excerpts.
+    search = (f'`python3 {os.path.abspath(__file__)} search --out {out} [--side old] [--case-sensitive] '
+              f'[--perl] [--pattern <file_pattern> ...] -- "<search_text>"`')
     return f"""<harness>
 You run inside Claude Code in place of Open Code Review's tool loop. The task above is unchanged. These are
 the tools OCR gives you, verbatim, followed by how to call each one here.
@@ -734,9 +731,8 @@ the tools OCR gives you, verbatim, followed by how to call each one here.
 {tools}
 How to call them here (repository {repo}; run commands from there):
 - file_read: side new: {new_read}; side old: {old}.
-- code_search: run git grep as OCR does: -i unless case_sensitive is true; -F (literal text, the default)
-  unless use_perl_regexp is true, then -P; omit `-- <file_patterns>` when there are none. Side new:
-  {grep_new}; side old: {grep_old}. Exit status 1 with no output means no matches.
+- code_search: {search}. --case-sensitive for case_sensitive true, --perl for use_perl_regexp true,
+  one --pattern per file_patterns entry. Its output is code_search's result.
 - file_find: Glob (side new); side old: `git ls-tree -r --name-only {base}`.
 - file_read_diff: look the path up in {out}/diffmap.json and Read the file it names (any changed file in this run).
 - code_comment: each comment becomes one object in "comments" of your answer file, with exactly the fields of
@@ -749,6 +745,146 @@ Budget: about 100 tool calls. When you reach it, this applies:
 {GRACE}
 Do not create, edit or delete any other file. Final message: one line, "DONE <n> comments" or "FAILED".
 </harness>"""
+
+
+# ---------- search (tool/code_search.go) ----------
+
+GREP_MAX_COUNT = 100
+MAX_LITERAL_QUERY_BYTES = 256
+MAX_SEARCH_ROW_BYTES = 512
+SEARCH_EXCERPT_HINT = ("Matching lines over 512 bytes show only a window around the first match. "
+                       "To see another part of a long line, search for text there.")
+
+
+def validate_search_text(query, perl):
+    """code_search.go: ValidateSearchText."""
+    if not query.strip():
+        return "Error: search_text is blank"
+    if not perl and len(query.encode("utf-8")) > MAX_LITERAL_QUERY_BYTES:
+        return (f"Error: literal search_text exceeds {MAX_LITERAL_QUERY_BYTES} bytes; "
+                "shorten the query and search again.")
+    if not perl and "\n" in query:
+        return "Error: literal search_text must be a single line; search for each line separately."
+    return ""
+
+
+def _rune_len(b, i):
+    """utf8.DecodeRuneInString's size: 0 at the end, 1 for an invalid byte.
+    ponytail: overlong/surrogate forms count as valid; Go rejects them. Matters only for broken UTF-8."""
+    if i >= len(b):
+        return 0
+    c = b[i]
+    n = 1 if c < 0xC0 else 2 if c < 0xE0 else 3 if c < 0xF0 else 4 if c < 0xF8 else 1
+    if i + n > len(b) or any(x & 0xC0 != 0x80 for x in b[i + 1:i + n]):
+        return 1
+    return n
+
+
+def search_snippet(line, query, first, perl):
+    """code_search.go: searchSnippet, on bytes. `first` is the 0-based byte offset of the match."""
+    if len(line) <= MAX_SEARCH_ROW_BYTES:
+        return line
+    rune_start = lambda c: c & 0xC0 != 0x80
+    width = 0
+    if not perl:
+        for _ in query:
+            width += _rune_len(line, first + width)
+    available = max(0, MAX_SEARCH_ROW_BYTES - width)
+    start = max(0, first - available // 2)
+    while start < first and not rune_start(line[start]):
+        start += 1
+    end = min(len(line), first + min(width, MAX_SEARCH_ROW_BYTES) + (available + 1) // 2)
+    match_end = first + width
+    while end < len(line) and end > first and end != match_end and not rune_start(line[end]):
+        end -= 1
+    return line[start:end]
+
+
+def code_search(repo, ref, query, case_sensitive, perl, patterns):
+    """code_search.go: execute + buildGrepArgs + gitGrep. ref None searches the working tree.
+    ponytail: no --no-index retry (always a git repo here) and no perl-compile hint on errors."""
+    patterns = [x.replace("\\", "/") for x in patterns if x]
+    if any(".." in x.split("/") for x in patterns):
+        return "Error: file_patterns must not contain .."
+    msg = validate_search_text(query, perl)
+    if msg:
+        return msg
+    if ref == EMPTY_TREE:
+        return "No matches found"
+    args = ["git", "--no-pager", "-c", "core.quotepath=false", "grep", "-I"]
+    if ref is None:
+        args.append("--untracked")
+    if not case_sensitive:
+        args.append("-i")
+    args += ["-P" if perl else "-F", "-n", "--column", "--no-color",
+             "--max-count", str(GREP_MAX_COUNT + 1), "-e", query]
+    if ref is not None:
+        if ref.startswith("-"):
+            return "Error: ref must not start with '-'"
+        args.append(ref)
+    args += ["--", *patterns]
+    try:
+        res = subprocess.run(args, cwd=repo, capture_output=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return "Error: git grep timed out; try narrowing file_patterns to a more specific path"
+    out, err = res.stdout, res.stderr.decode("utf-8", errors="replace").strip()
+    if res.returncode != 0 and not out:
+        if not err and res.returncode == 1:
+            return ("No matches found\nSearch mode: regex (use_perl_regexp: true)." if perl else
+                    "No matches found\nSearch mode: literal. If you intended a regex search, set use_perl_regexp: true.")
+        if res.returncode == 129:
+            err = err.split("\n", 1)[0].strip()
+        return f"Error: git grep failed: {err or 'exit status ' + str(res.returncode)}"
+
+    split_n, offset = (5, 1) if ref is not None else (4, 0)
+    q = query.encode("utf-8")
+    files, matched, count, truncated = {}, set(), 0, False
+    for line in out.rstrip(b"\n").split(b"\n"):
+        parts = line.split(b":", split_n - 1)
+        if not line or len(parts) < split_n:
+            continue
+        fname = parts[offset].decode("utf-8", errors="replace")
+        try:
+            ln = int(parts[offset + 1])
+        except ValueError:
+            continue
+        matched.add(fname)
+        if count >= GREP_MAX_COUNT:
+            truncated = True
+            continue
+        text = parts[offset + 3]
+        try:
+            column = int(parts[offset + 2])
+        except ValueError:
+            continue
+        if column < 1 or column - 1 > len(text):
+            continue
+        snip = search_snippet(text, q.decode("utf-8", errors="replace"), column - 1, perl)
+        files.setdefault(fname, []).append((ln, snip.decode("utf-8", errors="replace"), len(snip) < len(text)))
+        count += 1
+
+    sb = []
+    if truncated:
+        sb.append(f"Note: Showing the first {GREP_MAX_COUNT} matches across {len(matched)} matching files. "
+                  "Some files are partially shown or omitted entirely. Narrow file_patterns to see the rest.\n")
+    hint_shown = False
+    for path, ms in files.items():
+        sb.append(f"File: {path}\nMatch lines: {len(ms)}\n")
+        for ln, content, excerpted in ms:
+            sb.append(f"{ln}|{content}\n")
+            if excerpted and not hint_shown:
+                sb.append(f"Note: {SEARCH_EXCERPT_HINT}\n")
+                hint_shown = True
+        sb.append("\n")
+    if res.returncode != 0 and err:
+        sb.append(f"Warning: {err}\n")
+    return "".join(sb)
+
+
+def cmd_search(a):
+    state = load(os.path.abspath(a.out))
+    ref = state["base"] if a.side == "old" else (None if state["reads_tree"] else state["to"])
+    sys.stdout.write(code_search(state["repo"], ref, a.search_text, a.case_sensitive, a.perl, a.pattern or []))
 
 
 def confirmed_block(confirmed):
@@ -1192,8 +1328,15 @@ def main():
             s1.add_argument("--relocated")
         if name == "apply":
             s1.add_argument("--response")
+    se = sub.add_parser("search")
+    se.add_argument("--out", required=True)
+    se.add_argument("--side", choices=["new", "old"], default="new")
+    se.add_argument("--case-sensitive", action="store_true")
+    se.add_argument("--perl", action="store_true")
+    se.add_argument("--pattern", action="append")
+    se.add_argument("search_text")
     a = p.parse_args()
-    {"plan": cmd_plan, "groups": cmd_groups, "render": cmd_render, "position": cmd_position,
+    {"search": cmd_search, "plan": cmd_plan, "groups": cmd_groups, "render": cmd_render, "position": cmd_position,
      "filter": cmd_filter, "apply": cmd_apply, "report": cmd_report}[a.cmd](a)
 
 
