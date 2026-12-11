@@ -29,6 +29,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 
@@ -722,8 +723,8 @@ def adapter(state, out, out_file):
            else f"`git --no-pager show {base}:<path>`")
     # tool/code_search.go: the reviewer runs OCR's code_search through `native.py search` (cmd_search),
     # which gives OCR's own output: validation, match limit, long-line excerpts.
-    search = (f'`python3 {os.path.abspath(__file__)} search --out {out} [--side old] [--case-sensitive] '
-              f'[--perl] [--pattern <file_pattern> ...] -- "<search_text>"`')
+    search = (f'`python3 {shlex.quote(os.path.abspath(__file__))} search --out {shlex.quote(out)} [--side old] '
+              f'[--case-sensitive] [--perl] [--pattern <file_pattern> ...] -- <search_text>`')
     return f"""<harness>
 You run inside Claude Code in place of Open Code Review's tool loop. The task above is unchanged. These are
 the tools OCR gives you, verbatim, followed by how to call each one here.
@@ -732,7 +733,8 @@ the tools OCR gives you, verbatim, followed by how to call each one here.
 How to call them here (repository {repo}; run commands from there):
 - file_read: side new: {new_read}; side old: {old}.
 - code_search: {search}. --case-sensitive for case_sensitive true, --perl for use_perl_regexp true,
-  one --pattern per file_patterns entry. Its output is code_search's result.
+  one --pattern per file_patterns entry; shell-quote each pattern and search_text (single quotes, so
+  $ and ` stay literal). Its output is code_search's result.
 - file_find: Glob (side new); side old: `git ls-tree -r --name-only {base}`.
 - file_read_diff: look the path up in {out}/diffmap.json and Read the file it names (any changed file in this run).
 - code_comment: each comment becomes one object in "comments" of your answer file, with exactly the fields of
@@ -837,7 +839,6 @@ def code_search(repo, ref, query, case_sensitive, perl, patterns):
         return f"Error: git grep failed: {err or 'exit status ' + str(res.returncode)}"
 
     split_n, offset = (5, 1) if ref is not None else (4, 0)
-    q = query.encode("utf-8")
     files, matched, count, truncated = {}, set(), 0, False
     for line in out.rstrip(b"\n").split(b"\n"):
         parts = line.split(b":", split_n - 1)
@@ -859,7 +860,7 @@ def code_search(repo, ref, query, case_sensitive, perl, patterns):
             continue
         if column < 1 or column - 1 > len(text):
             continue
-        snip = search_snippet(text, q.decode("utf-8", errors="replace"), column - 1, perl)
+        snip = search_snippet(text, query, column - 1, perl)
         files.setdefault(fname, []).append((ln, snip.decode("utf-8", errors="replace"), len(snip) < len(text)))
         count += 1
 
