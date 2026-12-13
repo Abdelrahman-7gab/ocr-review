@@ -9,7 +9,7 @@ What OCR's CLI can do, it does: `ocr delegate preview` picks the files and resol
 background (sanitised and wrapped), `ocr delegate rule` resolves the rules (including a
 `--rule` file). Everything OCR does not expose as a command (diff text, grouping, prompt
 rendering, positioning, round bookkeeping) is ported from its Go source at commit
-3e206f4, release v1.14.11 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
+d924178, release v1.14.12 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
 follows. Prompts in prompts/ are OCR's, verbatim.
 
   native.py plan     --out DIR [--repo P] [--from REF [--to REF] | --commit SHA]
@@ -35,7 +35,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = os.path.join(HERE, "prompts")
-PINNED = "3e206f4"
+PINNED = "d924178"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 # OCR constants (task_template.json, grouping.go, util.go, agent.go).
@@ -641,7 +641,9 @@ def fill(text, out, state, g, plan="", confirmed=""):
 
 
 def tool_defs(names, workspace):
-    """tools.json definitions, with toolsconfig/comparison.go: comparisonDefinition applied."""
+    """tools.json definitions, with toolsconfig/comparison.go: comparisonDefinition applied.
+    The "snapshot" source (WithSnapshotSides) is not ported: OCR uses it only for `--analysis` or a
+    resumed snapshot run, which this skill does not offer, so a workspace review gets "workspace"."""
     raw = json.load(uopen(os.path.join(PROMPTS, "tools.json")))
     defs = {t["name"]: json.loads(json.dumps(t["definition"])) for t in raw}
     out = []
