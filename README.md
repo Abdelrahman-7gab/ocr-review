@@ -56,11 +56,6 @@ Necessary, because the model is a Claude Code subagent rather than an API call:
 
 Improvements over OCR (OCR's own code has these bugs):
 
-- **One-pass placeholders.** OCR fills its prompt placeholders one after another, so a diff
-  that happens to contain a placeholder name (`{{plan_guidance}}`, `{{comments}}`, `{diff}`…)
-  gets another value pasted into it. Here every placeholder is filled in one pass, and a diff
-  is always shown as it is. It only matters for diffs that contain those names, such as a
-  review of this skill or of OCR.
 - **Comment fields shown.** OCR's API hands the reviewer the `code_comment` schema; here the
   reviewer's tool list also spells out each comment field and its allowed values.
 

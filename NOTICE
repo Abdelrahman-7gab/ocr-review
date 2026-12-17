@@ -4,7 +4,7 @@ Copyright 2026 Abdelrahman Hegab.
 This product includes material from Open Code Review
 (https://github.com/alibaba/open-code-review), Copyright 2026 alibaba/open-code-review
 Contributors, licensed under the Apache License 2.0 (prompts/LICENSE-open-code-review),
-at commit d924178d2637413fbf924d138922a59a778c2c5a (release v1.14.12):
+at commit 8f9b1b57f4f18a4948f5ee8c8b244a7082f420bf (release v1.14.14):
 
 - prompts/*.md and prompts/tools.json are copied unmodified from
   internal/config/template/prompts/ and internal/config/toolsconfig/tools.json.

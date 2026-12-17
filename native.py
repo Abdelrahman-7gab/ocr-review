@@ -9,7 +9,7 @@ What OCR's CLI can do, it does: `ocr delegate preview` picks the files and resol
 background (sanitised and wrapped), `ocr delegate rule` resolves the rules (including a
 `--rule` file). Everything OCR does not expose as a command (diff text, grouping, prompt
 rendering, positioning, round bookkeeping) is ported from its Go source at commit
-d924178, release v1.14.12 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
+8f9b1b5, release v1.14.14 (alibaba/open-code-review, Apache-2.0); each function names the Go function it
 follows. Prompts in prompts/ are OCR's, verbatim.
 
   native.py plan     --out DIR [--repo P] [--from REF [--to REF] | --commit SHA]
@@ -35,7 +35,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROMPTS = os.path.join(HERE, "prompts")
-PINNED = "d924178"
+PINNED = "8f9b1b5"
 EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 # OCR constants (task_template.json, grouping.go, util.go, agent.go).
@@ -48,7 +48,7 @@ PLAN_MODE_GROUP_LINE_THRESHOLD = 100
 CONFIRMED_CAP = 30
 CONFIRMED_MAX_CODE = 200
 CONFIRMED_MAX_CONTENT = 300
-MAX_UNTRACKED_BYTES = 64 << 20
+MAX_UNTRACKED_BYTES = 8 << 20       # model.MaxUntrackedFileBytes
 ROUNDS = {"low": 1, "medium": 2, "high": 3}
 CATEGORIES = {"bug", "security", "performance", "maintainability", "test", "style",
               "documentation", "other"}
@@ -63,7 +63,8 @@ REASONS = {"default_path": "OCR's default excludes (tests, fixtures, build outpu
            "provider_directory": "vendored or dependency directory",
            "gitignore": "matched by the repository's .gitignore",
            "binary": "binary file", "secret_exclude": "secrets file", "deleted": "deleted",
-           "too_large": "diff over OCR's 160,000-token limit"}
+           "too_large": "diff over OCR's 160,000-token limit",
+           "snapshot_size_limit": "not captured: untracked file exceeds the 8 MiB capture limit"}
 
 GRACE = ("Your review budget is exhausted. This is your FINAL round. You may ONLY:\n"
          "- Call code_comment to submit any findings you have identified but not yet reported.\n"
@@ -136,9 +137,8 @@ def prompt(name):
 
 def substitute(text, values, pattern=r"\{\{(\w+)\}\}"):
     """Fill every placeholder in one pass, so text inserted for one placeholder is never scanned
-    for another. OCR substitutes one after another (agent.go: buildMainTaskMessages,
-    executeGroupReviewFilter; diff/relocation.go), which lets a diff that contains a placeholder
-    name receive another value; this is a declared improvement (README)."""
+    for another (agent.go: buildMainTaskMessages, executeGroupPlanPhase, executeGroupReviewFilter;
+    diff/relocation.go: strings.NewReplacer)."""
     return re.sub(pattern, lambda m: values.get(m.group(1), m.group(0)), text)
 
 
@@ -328,44 +328,69 @@ def parse_patch(text):
     return diffs
 
 
-def untracked_diffs(repo):
-    """git.go: untrackedFileDiffs, the synthetic diff OCR builds for untracked files."""
-    out = git_bytes(repo, "ls-files", "-z", "--others", "--exclude-standard") or b""
-    texts = []
-    for raw in [p for p in out.split(b"\0") if p]:
-        f = raw.decode("utf-8", errors="replace")
-        path = os.path.join(repo, f)
-        try:
-            content = None if os.path.getsize(path) > MAX_UNTRACKED_BYTES else open(path, "rb").read()
-        except OSError:
+def git_env(repo, env, *args, stdin=None):
+    res = subprocess.run(["git", "--no-pager", "-c", "core.quotepath=false", *args], cwd=repo,
+                         capture_output=True, input=stdin, env={**os.environ, **env})
+    if res.returncode != 0:
+        sys.exit(f"git {' '.join(args)} failed: {res.stderr.decode(errors='replace').strip()}")
+    return res.stdout.decode().strip()
+
+
+def capture_workspace(repo, out):
+    """diff/snapshot.go: captureWorkspace, minus its private object store. Tracked changes
+    (`add -u` on a copy of the index) and untracked files up to 8 MiB go into a throwaway index;
+    returns (tracked tree, snapshot tree). The review reads the snapshot, not the live tree.
+    ponytail: blobs land in the repo's object store unreferenced (as `git stash create`); gc prunes them."""
+    index = os.path.join(out, "snapshot.index")
+    real = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
+    if os.path.exists(index):
+        os.remove(index)
+    if os.path.exists(real):     # copy2 keeps the mtime git's racy-clean check compares against
+        import shutil
+        shutil.copy2(real, index)
+    env = {"GIT_INDEX_FILE": index}
+    git_env(repo, env, "add", "-u")
+    tracked = git_env(repo, env, "write-tree")
+    names = [n for n in (git_bytes(repo, "ls-files", "-z", "--others", "--exclude-standard") or b"").split(b"\0")
+             if n and not n.endswith(b"/")]
+    keep = [n for n in names if os.path.islink(os.path.join(repo, os.fsdecode(n)))
+            or os.path.getsize(os.path.join(repo, os.fsdecode(n))) <= MAX_UNTRACKED_BYTES]
+    if not keep:
+        return tracked, tracked
+    git_env(repo, env, "update-index", "--add", "-z", "--stdin", stdin=b"\0".join(keep) + b"\0")
+    return tracked, git_env(repo, env, "write-tree")
+
+
+def merge_type_changes(diffs):
+    """snapshot.go: mergeTypeChanges (git prints a type change as a deletion then an addition)."""
+    out = []
+    for d in diffs:
+        if d["new_file"] and out and out[-1]["deleted"] and out[-1]["old"] == d["new"]:
+            o = out[-1]
+            o.update(deleted=False, text=o["text"] + "\n" + d["text"], ins=d["ins"],
+                     binary=o["binary"] or d["binary"], path=o["new"])
             continue
-        if content is None or b"\0" in content[:8000]:
-            texts.append(f"diff --git a/{f} b/{f}\nnew file mode 100644\nBinary files /dev/null and b/{f} differ\n")
-            continue
-        count = content.count(b"\n") + (1 if content and not content.endswith(b"\n") else 0)
-        lines = content.split(b"\n")
-        if lines and lines[-1] == b"":
-            lines = lines[:-1]
-        body = "".join("+" + l.decode("utf-8", errors="replace") + "\n" for l in lines)
-        texts.append(f"diff --git a/{f} b/{f}\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1,{count} @@\n{body}")
-    return "".join(texts)
+        out.append(d)
+    return out
 
 
 def full_diff(state):
+    """Returns parsed diffs. Workspace: snapshot.go loadDiffs (base..tracked with renames, then
+    tracked..snapshot without)."""
     repo, base, to, mode = state["repo"], state["base"], state["to"], state["mode"]
     if mode == "commit":
-        return git(repo, "show", *DIFF_FLAGS, "--diff-merges=first-parent", "--end-of-options", to)
+        return parse_patch(git(repo, "show", *DIFF_FLAGS, "--diff-merges=first-parent", "--end-of-options", to))
     if mode == "range":
-        return git(repo, "diff", *DIFF_FLAGS, "--end-of-options", base, to, "--")
-    text = git(repo, "-c", "diff.autoRefreshIndex=false", "diff", *DIFF_FLAGS,
-               "--end-of-options", base, "--")
-    return text + untracked_diffs(repo)
+        return parse_patch(git(repo, "diff", *DIFF_FLAGS, "--end-of-options", base, to, "--"))
+    tracked = state["tracked_tree"]
+    diffs = merge_type_changes(parse_patch(git(repo, "diff", *DIFF_FLAGS, "--end-of-options", base, tracked, "--")))
+    if tracked != to:
+        flags = [f for f in DIFF_FLAGS if f != "--find-renames"] + ["--no-renames"]
+        diffs += merge_type_changes(parse_patch(git(repo, "diff", *flags, "--end-of-options", tracked, to, "--")))
+    return diffs
 
 
 def new_content(state, path):
-    if state["mode"] == "workspace":
-        p = os.path.join(state["repo"], path)
-        return uopen(p, errors="replace").read() if os.path.exists(p) else ""
     return git(state["repo"], "show", "--end-of-options", f"{state['to']}:{path}", check=False) or ""
 
 
@@ -412,9 +437,10 @@ def cmd_plan(a):
         parent = git(repo, "rev-parse", "-q", "--verify", f"{to}^1", check=False)
         base = parent.strip() if parent else EMPTY_TREE      # comparison.go: a root commit's base is empty
     else:
-        base, to = head, "WORKTREE"                          # workspace.go: unborn HEAD -> empty tree
+        base = head                                          # workspace.go: unborn HEAD -> empty tree
+        tracked_tree, to = capture_workspace(repo, out)      # agent.go loadDiffs: a captured snapshot
     dirty = bool((git(repo, "status", "--porcelain", "--untracked-files=no", check=False) or "").strip())
-    reads_tree = mode == "workspace" or (to == head and not dirty)
+    reads_tree = mode != "workspace" and to == head and not dirty
 
     state = {
         "repo": repo, "mode": mode, "base": base, "to": to, "reads_tree": reads_tree,
@@ -425,8 +451,10 @@ def cmd_plan(a):
         "excluded": preview.get("excluded_files") or [], "files": [], "working_set": [],
         "groups": None,
     }
+    if mode == "workspace":
+        state["tracked_tree"] = tracked_tree
 
-    parsed = parse_patch(full_diff(state))
+    parsed = full_diff(state)
     os.makedirs(os.path.join(out, "diffs"), exist_ok=True)
     diffmap = {}
     for i, d in enumerate(parsed):
@@ -641,9 +669,8 @@ def fill(text, out, state, g, plan="", confirmed=""):
 
 
 def tool_defs(names, workspace):
-    """tools.json definitions, with toolsconfig/comparison.go: comparisonDefinition applied.
-    The "snapshot" source (WithSnapshotSides) is not ported: OCR uses it only for `--analysis` or a
-    resumed snapshot run, which this skill does not offer, so a workspace review gets "workspace"."""
+    """tools.json definitions, with toolsconfig/comparison.go: comparisonDefinition applied
+    (a workspace review reads the captured snapshot: the "snapshot" source)."""
     raw = json.load(uopen(os.path.join(PROMPTS, "tools.json")))
     defs = {t["name"]: json.loads(json.dumps(t["definition"])) for t in raw}
     out = []
@@ -660,11 +687,9 @@ def tool_defs(names, workspace):
                 "This tool searches in the current version of files.",
                 "This tool searches in the selected side of the current comparison.")
             if workspace:
-                desc += ("\n\nOmit side or use side=new for the live working tree, not the index. The working tree "
-                         "is not snapshotted and may change during review. Use side=old for HEAD frozen when this "
-                         "review started, not HEAD's parent. Before the first commit, the old side is an empty tree. "
-                         "For renamed files, use the path on the selected side; paths are not automatically "
-                         "translated. An empty old tree contains no files.")
+                desc += ("\n\nOmit side or use side=new for the captured workspace snapshot, not the live working "
+                         "tree or the index. Use side=old for HEAD frozen at admission, or the empty tree before the "
+                         "first commit. Use the path on the selected side for renames.")
             else:
                 desc += ("\n\nOmit side or use side=new for the reviewed new version. Use side=old for the frozen "
                          "comparison base, not the current target branch tip. For renamed files, use the path on "
@@ -737,7 +762,7 @@ How to call them here (repository {repo}; run commands from there):
 - code_search: {search}. --case-sensitive for case_sensitive true, --perl for use_perl_regexp true,
   one --pattern per file_patterns entry; shell-quote each pattern and search_text (single quotes, so
   $ and ` stay literal). Its output is code_search's result.
-- file_find: Glob (side new); side old: `git ls-tree -r --name-only {base}`.
+- file_find: side new: {"Glob" if state["reads_tree"] else f"`git ls-tree -r --name-only {to}`"}; side old: `git ls-tree -r --name-only {base}`.
 - file_read_diff: look the path up in {out}/diffmap.json and Read the file it names (any changed file in this run).
 - code_comment: each comment becomes one object in "comments" of your answer file, with exactly the fields of
   code_comment's items above (content, existing_code, suggestion_code, category, severity, path).

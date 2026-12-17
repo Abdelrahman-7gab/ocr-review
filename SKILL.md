@@ -44,7 +44,7 @@ native.py plan --out $OUT --repo <repo> [--from <base> [--to <head>] | --commit 
 ```
 
 - Targets as in `ocr`: a branch or PR is `--from <base>` (merge-base taken) `--to <head>`; the
-  working tree is no flags; one commit is `--commit` (a root commit is diffed against the empty tree).
+  working tree is no flags (reviewed as a snapshot `plan` captures, as OCR does); one commit is `--commit` (a root commit is diffed against the empty tree).
 - `--background-file` / `--background`: requirements or ticket text, handed to `ocr delegate
   preview`, which sanitises and wraps it as OCR does (8000-character limit). A relative
   `--background-file` is read from the repository root, as in OCR; pass an absolute path for a file
@@ -112,7 +112,7 @@ available and asked for, use it. Fix code only when the user asked for "review a
 ## Notes
 
 - `prompts/` holds OCR's prompts and tool definitions verbatim (Apache-2.0,
-  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at d924178, v1.14.12). Never edit them; the
+  `prompts/LICENSE-open-code-review`, alibaba/open-code-review at 8f9b1b5, v1.14.14). Never edit them; the
   Claude mapping lives only in the `<harness>` blocks `native.py` appends.
 - Where this differs from OCR, and why: README.md, "What differs from OCR's native mode".
 - Coverage is the point: never drop a group silently, never stop after the first serious finding.

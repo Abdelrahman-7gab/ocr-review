@@ -18,6 +18,7 @@
     "internal/diff/comparison.go",
     "internal/diff/git.go",
     "internal/diff/parser.go",
+    "internal/diff/snapshot.go",
     "internal/diff/quotedpath.go",
     "internal/diff/relocation.go",
     "internal/diff/resolver.go",
