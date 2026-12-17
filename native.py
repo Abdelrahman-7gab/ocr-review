@@ -30,6 +30,7 @@ import os
 import posixpath
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -328,18 +329,20 @@ def parse_patch(text):
     return diffs
 
 
-def git_env(repo, env, *args, stdin=None):
+def git_env(repo, env, *args, stdin=None, raw=False):
     res = subprocess.run(["git", "--no-pager", "-c", "core.quotepath=false", *args], cwd=repo,
                          capture_output=True, input=stdin, env={**os.environ, **env})
     if res.returncode != 0:
         sys.exit(f"git {' '.join(args)} failed: {res.stderr.decode(errors='replace').strip()}")
-    return res.stdout.decode().strip()
+    return res.stdout if raw else res.stdout.decode().strip()
 
 
-def capture_workspace(repo, out):
+def capture_workspace(repo, out, base):
     """diff/snapshot.go: captureWorkspace, minus its private object store. Tracked changes
     (`add -u` on a copy of the index) and untracked files up to 8 MiB go into a throwaway index;
-    returns (tracked tree, snapshot tree). The review reads the snapshot, not the live tree.
+    returns (tracked tree, snapshot tree). An untracked file at a path the index deleted from base
+    (`git rm --cached`) goes into the tracked tree, so it diffs as a change, not a delete and an add
+    (captureAdditions: basePaths / restored). The review reads the snapshot, not the live tree.
     ponytail: blobs land in the repo's object store unreferenced (as `git stash create`); gc prunes them."""
     index = os.path.join(out, "snapshot.index")
     real = git(repo, "rev-parse", "--path-format=absolute", "--git-path", "index").strip()
@@ -350,15 +353,24 @@ def capture_workspace(repo, out):
         shutil.copy2(real, index)
     env = {"GIT_INDEX_FILE": index}
     git_env(repo, env, "add", "-u")
-    tracked = git_env(repo, env, "write-tree")
+    removed = set(git_env(repo, env, "diff", "--cached", "--no-renames", "--diff-filter=D", "--name-only", "-z",
+                          "--end-of-options", base, "--", raw=True).split(b"\0"))
     names = [n for n in (git_bytes(repo, "ls-files", "-z", "--others", "--exclude-standard") or b"").split(b"\0")
              if n and not n.endswith(b"/")]
-    keep = [n for n in names if os.path.islink(os.path.join(repo, os.fsdecode(n)))
-            or os.path.getsize(os.path.join(repo, os.fsdecode(n))) <= MAX_UNTRACKED_BYTES]
-    if not keep:
-        return tracked, tracked
-    git_env(repo, env, "update-index", "--add", "-z", "--stdin", stdin=b"\0".join(keep) + b"\0")
-    return tracked, git_env(repo, env, "write-tree")
+    keep = []
+    for n in names:
+        try:                        # gone since ls-files (an editor's temp file): skip, as untrackedFileDiffs
+            st = os.lstat(os.path.join(repo, os.fsdecode(n)))
+        except OSError:
+            continue
+        if stat.S_ISLNK(st.st_mode) or st.st_size <= MAX_UNTRACKED_BYTES:
+            keep.append(n)
+    trees = []
+    for batch in ([n for n in keep if n in removed], [n for n in keep if n not in removed]):
+        if batch:
+            git_env(repo, env, "update-index", "--add", "-z", "--stdin", stdin=b"\0".join(batch) + b"\0")
+        trees.append(git_env(repo, env, "write-tree"))
+    return trees[0], trees[1]
 
 
 def merge_type_changes(diffs):
@@ -438,9 +450,9 @@ def cmd_plan(a):
         base = parent.strip() if parent else EMPTY_TREE      # comparison.go: a root commit's base is empty
     else:
         base = head                                          # workspace.go: unborn HEAD -> empty tree
-        tracked_tree, to = capture_workspace(repo, out)      # agent.go loadDiffs: a captured snapshot
-    dirty = bool((git(repo, "status", "--porcelain", "--untracked-files=no", check=False) or "").strip())
-    reads_tree = mode != "workspace" and to == head and not dirty
+        tracked_tree, to = capture_workspace(repo, out, base)      # agent.go loadDiffs: a captured snapshot
+    reads_tree = (mode != "workspace" and to == head
+                  and not (git(repo, "status", "--porcelain", "--untracked-files=no", check=False) or "").strip())
 
     state = {
         "repo": repo, "mode": mode, "base": base, "to": to, "reads_tree": reads_tree,
