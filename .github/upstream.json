@@ -1,31 +1,25 @@
 {
-  "_readme": "The Open Code Review files this skill copies or ports. Read daily by upstream-check.mjs: when an upstream release changes any of them since PINNED in native.py, it opens an issue. Add a path here when native.py starts following another upstream file. Our prompts/ files are watched automatically (prompts/X.md follows promptsDir/X.md).",
+  "_readme": "Read daily by upstream-check.mjs. ocr-review builds Open Code Review at the version go.mod pins and adds bridge/bridge.go. When OCR releases, the check builds that release with the bridge and opens an issue saying whether the bump is clean. 'bridge' lists the OCR files the bridge or build.sh depends on: their diffs go in the issue. Add a path when bridge.go starts using another OCR file. 'informational' lists what changes review behaviour with no work on our side (it arrives with the bump).",
   "repo": "alibaba/open-code-review",
-  "promptsDir": "internal/config/template/prompts",
-  "copied": {
-    "prompts/tools.json": "internal/config/toolsconfig/tools.json"
-  },
-  "ported": [
-    "cmd/opencodereview/delegate_cmd.go",
-    "cmd/opencodereview/git.go",
-    "internal/model/preview.go",
-    "internal/agent/agent.go",
-    "internal/agent/grouping.go",
-    "internal/agent/selection.go",
-    "internal/agent/util.go",
-    "internal/config/template/template.go",
-    "internal/config/toolsconfig/comparison.go",
-    "internal/diff/comparison.go",
-    "internal/diff/git.go",
-    "internal/diff/parser.go",
-    "internal/diff/snapshot.go",
-    "internal/diff/quotedpath.go",
-    "internal/diff/relocation.go",
-    "internal/diff/resolver.go",
-    "internal/diff/workspace.go",
+  "module": "github.com/alibaba/open-code-review",
+  "bridge": [
+    "cmd/opencodereview/shared.go",
+    "cmd/opencodereview/review_cmd.go",
+    "cmd/opencodereview/root.go",
+    "internal/llm/client.go",
+    "internal/llm/resolver.go",
+    "internal/llm/retry_meta.go",
+    "internal/llm/protocol.go",
+    "internal/tool/definitions.go",
+    "internal/tool/filereader.go",
     "internal/reviewtask/task.go",
     "internal/reviewtask/tools.go",
-    "internal/tool/code_comment.go",
-    "internal/tool/code_search.go"
+    "internal/reviewtask/tool_failure_streak.go",
+    "internal/config/template/template.go"
+  ],
+  "informational": [
+    "internal/config/template/prompts",
+    "internal/config/toolsconfig/tools.json",
+    "internal/agent"
   ]
 }

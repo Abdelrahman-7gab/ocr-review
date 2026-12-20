@@ -1,33 +1,38 @@
 #!/usr/bin/env node
-// upstream-check.mjs: when an Open Code Review release changes a file this
-// skill copies (prompts, tools.json) or ports (the Go code native.py follows),
-// open one GitHub issue for that release with the diffs and a porting checklist.
+// upstream-check.mjs: when Open Code Review publishes a release newer than the one go.mod
+// pins, build that release with our bridge (./build.sh --force --test in a scratch copy)
+// and open one GitHub issue for it: whether the bump is clean, the build log if not, the
+// diffs of the OCR files the bridge depends on, and what changes review behaviour.
 //
-// Runs daily from .github/workflows/upstream-check.yml. No dependencies; needs git.
-// The pin is PINNED in native.py, so bumping it there is all the check needs.
+// Runs daily from .github/workflows/upstream-check.yml. Needs git and go; no npm packages.
 //
 // Env:
 //   GH_TOKEN      token that reads public repos and writes issues in ISSUE_REPO
 //   ISSUE_REPO    owner/repo for the issues (default Abdelrahman-7gab/ocr-review)
 //   UPSTREAM_DIR  a clone of the upstream repo with tags (the workflow makes one)
 //   DRY_RUN=1     print the issue instead of opening it
-//   PIN=sha       pretend we are pinned here;  RELEASE=vX.Y.Z  pretend this is the newest release
-import { readFileSync, readdirSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+//   PIN=vX.Y.Z    pretend go.mod pins this;  RELEASE=vX.Y.Z  pretend this is the newest release
+//   SKIP_BUILD=1  do not build (the issue says so)
+import { readFileSync, mkdtempSync, cpSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const ROOT = new URL("..", import.meta.url);
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 const ISSUE_REPO = process.env.ISSUE_REPO || "Abdelrahman-7gab/ocr-review";
 const DIR = process.env.UPSTREAM_DIR;
 const DRY = !!process.env.DRY_RUN;
 const LABEL = "upstream-update";
 const MAX_BODY = 62000; // GitHub's limit is 65536
-const cfg = JSON.parse(readFileSync(new URL(".github/upstream.json", ROOT), "utf8"));
+const cfg = JSON.parse(readFileSync(join(ROOT, ".github/upstream.json"), "utf8"));
 if (!DIR) throw new Error("set UPSTREAM_DIR to a clone of " + cfg.repo);
 
-const native = readFileSync(new URL("native.py", ROOT), "utf8");
-const PIN = process.env.PIN || native.match(/^PINNED\s*=\s*"([0-9a-f]+)"/m)?.[1];
-if (!PIN) throw new Error('no PINNED = "<sha>" line in native.py');
+const gomod = readFileSync(join(ROOT, "go.mod"), "utf8");
+const esc = cfg.module.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PIN = process.env.PIN || gomod.match(new RegExp(`^\\s*${esc}\\s+(v\\S+)`, "m"))?.[1];
+if (!PIN) throw new Error(`go.mod does not require ${cfg.module}`);
 
 // ---------- GitHub API ----------
 async function gh(path, opts = {}) {
@@ -53,21 +58,24 @@ const contains = (ancestor, ref) => {
   try { git("merge-base", "--is-ancestor", ancestor, ref); return true; } catch { return false; }
 };
 
-// ---------- what we follow ----------
-// upstream path -> how we use it ("copied verbatim to prompts/x" or "ported in native.py")
-function watched() {
-  const m = new Map();
-  for (const f of readdirSync(new URL("prompts/", ROOT))) {
-    if (f.endsWith(".md")) m.set(`${cfg.promptsDir}/${f}`, `copied verbatim to \`prompts/${f}\``);
+// ---------- the build ----------
+// In a scratch copy, so a local run never touches this checkout's go.mod.
+function tryBuild(tag) {
+  if (process.env.SKIP_BUILD) return { ok: null, log: "build skipped (SKIP_BUILD)" };
+  const work = mkdtempSync(join(tmpdir(), "ocr-review-bump-"));
+  try {
+    cpSync(ROOT, work, { recursive: true, filter: (p) => !/[/\\](\.git|bin)$/.test(p) });
+    const r = spawnSync("bash", ["-c", `set -o pipefail; { go get ${cfg.module}@${tag} && go mod tidy && ./build.sh --force --test; } 2>&1`],
+      { cwd: work, encoding: "utf8", maxBuffer: 64 << 20 });
+    return { ok: r.status === 0, log: (r.stdout || "") + (r.stderr || "") };
+  } finally {
+    rmSync(work, { recursive: true, force: true });
   }
-  for (const [ours, theirs] of Object.entries(cfg.copied || {})) m.set(theirs, `copied verbatim to \`${ours}\``);
-  for (const p of cfg.ported) if (!m.has(p)) m.set(p, "ported in `native.py`");
-  return m;
 }
 
 // ---------- issue text ----------
 const details = (summary, inner) => `<details><summary>${summary}</summary>\n\n${inner}\n\n</details>`;
-const fence = (s) => "````diff\n" + s.replace(/\n?$/, "\n") + "````";
+const fence = (s, lang = "diff") => "````" + lang + "\n" + s.replace(/\n?$/, "\n") + "````";
 function capped(blocks, limit) {
   let out = "", cut = 0;
   for (const b of blocks) {
@@ -76,6 +84,10 @@ function capped(blocks, limit) {
   }
   return cut ? out + `_${cut} more left out to fit; see the compare link._\n` : out;
 }
+const numstat = (from, to, paths) => {
+  const s = git("diff", "--numstat", "--find-renames", from, to, "--", ...paths).trim();
+  return s ? s.split("\n").map((l) => { const [a, d, f] = l.split("\t"); return { f, a, d }; }) : [];
+};
 
 async function main() {
   const releases = (await gh(`repos/${cfg.repo}/releases?per_page=50`)).filter((r) => !r.draft && !r.prerelease);
@@ -83,52 +95,54 @@ async function main() {
   if (!newest) throw new Error("no upstream releases");
   const tag = newest.tag_name;
   const pin = git("rev-parse", "--verify", `${PIN}^{commit}`).trim();
-  if (contains(tag, pin)) { console.log(`✓ pinned ${PIN} already includes ${tag}`); return; }
+  if (contains(tag, pin)) { console.log(`✓ go.mod pins ${PIN}, which already includes ${tag}`); return; }
 
-  const w = watched();
-  const paths = [...w.keys()];
-  const stat = git("diff", "--numstat", "--find-renames", pin, tag, "--", ...paths).trim();
-  if (!stat) { console.log(`✓ ${tag}: none of the ${paths.length} files we follow changed since ${PIN}`); return; }
-  const changed = stat.split("\n").map((l) => { const [a, d, f] = l.split("\t"); return { f, a, d }; });
-  const prompts = changed.filter((c) => w.get(c.f)?.startsWith("copied"));
-  const code = changed.filter((c) => !w.get(c.f)?.startsWith("copied"));
-  const commits = git("log", "--format=%H%x09%s", `${pin}..${tag}`, "--", ...paths).trim().split("\n").filter(Boolean);
+  const build = tryBuild(tag);
+  const bridge = numstat(pin, tag, cfg.bridge);
+  const info = numstat(pin, tag, cfg.informational).filter((c) => !c.f.endsWith("_test.go"));
   const total = git("rev-list", "--count", `${pin}..${tag}`).trim();
   const inRange = releases.filter((r) => contains(r.tag_name, tag) && !contains(r.tag_name, pin));
   const compare = `https://github.com/${cfg.repo}/compare/${PIN}...${tag}`;
   const link = (c) => `[\`${c.f}\`](https://github.com/${cfg.repo}/blob/${tag}/${c.f})`;
-  const row = (c) => `| ${link(c)} | +${c.a} −${c.d} | ${w.get(c.f) || "(renamed)"} |`;
+  const row = (c) => `| ${link(c)} | +${c.a} −${c.d} |`;
   const patch = (c) => `#### \`${c.f}\`\n\n` + fence(git("diff", "--find-renames", pin, tag, "--", c.f));
+  const verdict = build.ok === true ? "✅ builds and passes the bridge tests"
+    : build.ok === false ? "❌ does not build or the bridge tests fail" : "⚪ was not built";
 
   const b = [];
-  b.push(`Open Code Review **[${tag}](${newest.html_url})** (${newest.published_at.slice(0, 10)}) changes **${changed.length}** of the ${paths.length} upstream files this skill copies or ports. We are pinned at **\`${PIN}\`** (\`PINNED\` in \`native.py\`).`, "");
+  b.push(`Open Code Review **[${tag}](${newest.html_url})** (${newest.published_at.slice(0, 10)}) is out; \`go.mod\` pins **\`${PIN}\`**. With our bridge it **${verdict}**.`, "");
   b.push("| | |", "|---|---|",
-    `| Upstream commits since the pin | ${total} ([compare](${compare})), ${commits.length} touch our files |`,
+    `| Upstream commits since the pin | ${total} ([compare](${compare})) |`,
     `| Releases in between | ${inRange.map((r) => r.tag_name).reverse().join(", ") || tag} |`,
-    `| Prompts / tool definitions changed | ${prompts.length} |`, `| Ported Go files changed | ${code.length} |`, "");
-  b.push("## Changed files", "", "| Upstream file | Lines | How we use it |", "|---|---|---|", ...changed.map(row), "");
+    `| Files the bridge depends on that changed | ${bridge.length} |`,
+    `| Review-behaviour files that changed (no work needed) | ${info.length} |`, "");
   b.push("## Checklist",
-    "- [ ] Copy each changed prompt / `tools.json` over ours verbatim (diffs below)",
-    "- [ ] Port each changed Go file into the `native.py` function that names it; tests-only or provider-only changes need nothing",
-    "- [ ] If `delegate_cmd.go` or `model/preview.go` changed: check `ocr delegate preview` / `ocr delegate rule` output still parses (`schema_version`), with the new CLI: `npm install -g @alibaba-group/open-code-review@" + tag.replace(/^v/, "") + "`",
-    `- [ ] Set \`PINNED = "<sha of ${tag}>"\` and the commit in \`native.py\`'s docstring`,
+    `- [ ] \`go get ${cfg.module}@${tag} && go mod tidy && ./build.sh --force --test\``,
+    build.ok === false ? "- [ ] Fix the build: the log below names what moved; adjust `bridge/bridge.go` or the `route` lines in `build.sh`" : "- [ ] Nothing to fix if it built clean in CI",
     "- [ ] Run a real review (`ocr-review` on a small branch) end to end",
     "- [ ] Update README's \"What differs from OCR\" if anything there changed; commit, push, close this issue", "");
-  b.push(`## Commits that touch our files (${commits.length})`,
-    details("Show", commits.slice().reverse().map((l) => { const [sha, s] = l.split("\t"); return `- [\`${sha.slice(0, 7)}\`](https://github.com/${cfg.repo}/commit/${sha}) ${s}`; }).join("\n")), "");
-  if (prompts.length) b.push("## Prompt and tool-definition diffs", details(`${prompts.length} file(s)`, capped(prompts.map(patch), 24000)), "");
-  if (code.length) b.push("## Go diffs", details(`${code.length} file(s)`, capped(code.map(patch), 24000)), "");
+  if (build.ok === false) b.push("## Build log (end)", fence(build.log.slice(-8000), "text"), "");
+  if (bridge.length) {
+    b.push("## Files the bridge depends on", "", "| Upstream file | Lines |", "|---|---|", ...bridge.map(row), "",
+      details(`Diffs (${bridge.length})`, capped(bridge.map(patch), 24000)), "");
+  }
+  if (info.length) {
+    b.push("## Review behaviour that changes with the bump",
+      "Prompts, tool definitions and the review pipeline: they ship with the new version, nothing to port.", "",
+      details(`${info.length} file(s)`, ["| Upstream file | Lines |", "|---|---|", ...info.map(row)].join("\n")), "");
+  }
   b.push("## Release notes", details(`${inRange.length} release(s)`, capped(inRange.map((r) => `### [${r.tag_name}](${r.html_url})\n\n${(r.body || "_No notes._").trim()}`), 6000)));
 
-  const title = `Port Open Code Review ${tag}: ${changed.length} followed file(s) changed since ${PIN}`;
+  const title = `Bump Open Code Review to ${tag} (${build.ok === true ? "builds clean" : build.ok === false ? "build fails" : "not built"})`;
   let body = b.join("\n") + "\n\n<sub>Opened by `.github/upstream-check.mjs` (daily). A newer release gets its own issue and closes this one.</sub>";
   if (body.length > MAX_BODY) body = body.slice(0, MAX_BODY) + "\n\n… cut to fit GitHub's size limit.";
   if (DRY) { console.log(`=== ${title} ===\n${body}`); return; }
 
-  await gh(`repos/${ISSUE_REPO}/labels`, { method: "POST", body: JSON.stringify({ name: LABEL, color: "1d76db", description: "Upstream Open Code Review changed files we copy or port" }) }).catch((e) => { if (e.status !== 422) throw e; });
+  await gh(`repos/${ISSUE_REPO}/labels`, { method: "POST", body: JSON.stringify({ name: LABEL, color: "1d76db", description: "A newer Open Code Review release to build against" }) }).catch((e) => { if (e.status !== 422) throw e; });
   const issues = await gh(`repos/${ISSUE_REPO}/issues?labels=${LABEL}&state=all&per_page=100`);
   // One issue per release: same tag already reported (open or closed) -> nothing to do.
-  const dup = issues.find((i) => i.title.startsWith(`Port Open Code Review ${tag}:`));
+  // The old title ("Port Open Code Review vX: ...") counts too, so the switch reports nothing twice.
+  const dup = issues.find((i) => i.title.startsWith(`Bump Open Code Review to ${tag} `) || i.title.startsWith(`Port Open Code Review ${tag}:`));
   if (dup) { console.log(`• ${tag}: already reported in #${dup.number}`); return; }
   const created = await gh(`repos/${ISSUE_REPO}/issues`, { method: "POST", body: JSON.stringify({ title, body, labels: [LABEL] }) });
   console.log(`+ opened #${created.number} ${created.html_url}`);

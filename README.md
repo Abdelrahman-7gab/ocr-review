@@ -1,35 +1,44 @@
 # ocr-review
 
 A [Claude Code](https://claude.com/claude-code) skill that runs
-[Open Code Review](https://github.com/alibaba/open-code-review)'s **native review
-pipeline** (what `ocr review` does) on Claude Code subagents, so it uses your Claude
-subscription and needs no API key or OCR model provider.
+[Open Code Review](https://github.com/alibaba/open-code-review)'s own `ocr review`,
+unmodified, with Claude Code subagents as its model. It uses your Claude subscription and
+needs no API key or OCR model provider.
 
-OCR's native mode calls a model provider directly. Its delegation mode uses your agent's
-model but skips most of the pipeline. This skill keeps the whole pipeline and changes only
-who answers the model calls:
+## How it works
 
-- **OCR's CLI where OCR has a command:** `ocr delegate preview` picks the files and resolves
-  the background (sanitised and wrapped as OCR does); `ocr delegate rule` resolves the
-  review rules, including your `--rule` file and the project's `.opencodereview/rule.json`.
-- **OCR's code, ported, where it has no command:** one `git diff --find-renames` over the
-  whole change split per file as OCR's parser does (renames, quoted paths and odd bytes
-  included), grouping thresholds, prompt assembly, the prompt-size gate, comment
-  positioning, the confirmed-findings block, stop rules and the 30-finding cap.
-- **OCR's prompts, verbatim, answered by Claude subagents:** grouping, plan, each review
-  round (a fresh subagent per round), re-location of comments it cannot place, and the
-  fact-checking review filter. Every subagent runs on one model, as OCR uses one model.
+`build.sh` builds OCR's CLI from OCR's Go source at the release `go.mod` pins (`go.sum`
+checks the download) and adds one file of ours, [`bridge/bridge.go`](bridge/bridge.go). Three
+lines of OCR's are routed through that file: the model endpoint and client in `shared.go` and
+the tool registry in `review_cmd.go`. The build stops if any of them ever changes.
+
+With `--provider claude-code` the bridge replaces OCR's HTTP model client:
+- Every request OCR makes is written to a prompt file: grouping, plan, each review round,
+  re-location, the review filter, memory compression.
+- A Claude subagent answers it.
+- The answer goes back into OCR as the model's response.
+- In a review round, the subagent investigates only through OCR's own read tools
+  (`file_read`, `file_read_diff`, `code_search`, `file_find`). It calls them with
+  `ocr bridge tool`, which has the running review execute them with the tool set OCR built
+  for it: the same snapshot, the same old/new sides and the same output limits OCR's model
+  gets. Turns count against OCR's limit (100 by default) and end with OCR's final-round
+  message. Repeated failures escalate as in OCR.
+
+Everything else is OCR's own code, unchanged: file selection, diff loading and workspace
+snapshots, rules and background, grouping, prompts, token budgets, comment positioning,
+rounds, stop rules and the result JSON. Any other provider goes through OCR's client
+untouched.
 
 ## Install
 
 ```bash
-npm install -g @alibaba-group/open-code-review   # the ocr CLI
+brew install go        # or https://go.dev/dl
 git clone https://github.com/Abdelrahman-7gab/ocr-review ~/.claude/skills/ocr-review
+~/.claude/skills/ocr-review/build.sh
 ```
 
-Requires git and Python 3.9 or later. Then ask Claude Code for "an OCR review of this
-branch against main". [SKILL.md](SKILL.md) is the procedure Claude follows; `native.py`
-is the script it runs between model steps.
+Then ask Claude Code for "an OCR review of this branch against main".
+[SKILL.md](SKILL.md) is the procedure Claude follows.
 
 A team rulebook goes in an OCR rule file, as in OCR:
 
@@ -37,53 +46,50 @@ A team rulebook goes in an OCR rule file, as in OCR:
 {"rules": [{"path": "**/*", "rule": "/abs/path/code-rules.md", "merge_system_rule": true}]}
 ```
 
-## What differs from OCR's native mode
+## What differs from OCR
 
-Necessary, because the model is a Claude Code subagent rather than an API call:
+These are necessary because the model is a Claude Code subagent, not an API call:
 
-- **Tool calls.** The subagent gets OCR's tool definitions verbatim plus a short mapping
-  onto Claude Code's tools (Read, Glob, git). `code_search` runs through
-  `native.py search`, a port of OCR's `code_search.go` (the same `git grep`, validation,
-  100-match limit and long-line excerpts), since Claude's Grep is always a regular expression. It writes its `code_comment` calls
-  and its `task_done` state into one JSON answer file instead of calling tools.
-- **Turn budget.** There is no hard 100-call counter or forced final round; the subagent is
-  given OCR's final-round message to apply when it nears about 100 calls.
-- **Context compression.** OCR's compression prompt is not used; Claude Code compacts on
-  its own.
-- **Token counts.** No tokenizer: tokens are estimated as characters / 3.5, so OCR's
-  160,000-token gates fire at about the same size, not exactly.
-- **Retries.** A subagent that fails is run once more, standing in for OCR's HTTP retries.
+- **One answer per review round.** OCR's model gets each tool result back in the same
+  conversation. A subagent instead runs OCR's tools through `ocr bridge tool` during its
+  turn, then hands OCR all its `code_comment` calls and `task_done` in one answer. OCR's
+  session history therefore shows that final answer, not each read. OCR does not see the
+  tool calls in its tool-call statistics, though the bridge still counts them against the
+  turn limit.
+- **Instructions on top of OCR's prompt.** Each prompt ends with a short `<harness>` block
+  that tells the subagent how to call the tools and where to write its answer.
+- **Retries.** A subagent that writes no answer is run once more. Then the request fails,
+  standing in for OCR's HTTP retries.
+- **Token usage** reads 0 in OCR's result: subagents do not report tokens back to OCR.
 
-Improvements over OCR (OCR's own code has these bugs):
+Choices, each optional:
 
-- **Comment fields shown.** OCR's API hands the reviewer the `code_comment` schema; here the
-  reviewer's tool list also spells out each comment field and its allowed values.
-
-Choices, each off or presentation-only unless you ask:
-
-- **Model.** `--model opus` (default) or `sonnet`, for every step of a run.
-- **Language.** `--language` (default English), as OCR's language setting: the reply language
-  added to the review and plan prompts.
-- **Report order.** Findings are listed most severe first (OCR prints critical last), with
-  the comments the filter removed listed below them.
-- **`--list-excluded`** (off by default): also name excluded tests, docs, user-excluded and
-  too-large files in each reviewer's "other changed files".
+- **Model.** `--model opus` (default) or `sonnet`, for every request in a run.
 - **Extra check** (only when asked): a subagent re-checks critical and high findings against
-  the code; rejected findings are listed apart and OCR's original severity is kept.
+  the code. Rejected findings are listed apart, and OCR's original severity is kept.
 
 ## Keeping up with OCR
 
-`native.py` follows OCR at the commit in `PINNED`. A daily GitHub Action
-(`.github/workflows/upstream-check.yml`) compares that pin with OCR's newest release and,
-when the release changes a file we copy (prompts, `tools.json`) or port (the Go files in
-`.github/upstream.json`), opens an `upstream-update` issue with the diffs and a porting
-checklist. One issue per release; a newer one closes the older. When `native.py` starts
-following another upstream file, add it to `.github/upstream.json`. Run it by hand from the
-Actions tab (tick "dry run" to only print the issue).
+A daily GitHub Action (`.github/workflows/upstream-check.yml`) compares `go.mod` with OCR's
+newest release. When a release is newer, it builds that release with the bridge
+(`./build.sh --force --test`) and opens an `upstream-update` issue. The issue says whether the
+bump is clean and includes:
+- the build log, if the build fails
+- diffs of the OCR files the bridge depends on (listed in `.github/upstream.json`)
+- the prompt and pipeline changes that come with the bump
+
+One issue per release; a newer one closes the older. Every push also builds and runs the
+bridge tests.
+
+To move to a new release:
+
+```bash
+go get github.com/alibaba/open-code-review@vX.Y.Z && go mod tidy && ./build.sh --force --test
+```
 
 ## Licence and attribution
 
-Apache License 2.0 ([LICENSE](LICENSE)). The prompts and tool definitions are Open Code
-Review's, copied unmodified; `native.py` is a Python port of its review code.
-[NOTICE](NOTICE) has the details. This project is not affiliated with Alibaba Group or the
-Open Code Review project.
+Apache License 2.0 ([LICENSE](LICENSE)). This repository holds only the bridge and the build
+script; `build.sh` fetches Open Code Review's source (Apache-2.0) from its official module
+path. [NOTICE](NOTICE) has the details. This project is not affiliated with Alibaba Group or
+the Open Code Review project.

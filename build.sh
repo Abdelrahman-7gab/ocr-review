@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Builds bin/ocr: Open Code Review's own CLI, at the version go.mod pins (go.sum checks
+# the source), plus bridge/bridge.go. Three lines of OCR's cmd/opencodereview (the model
+# endpoint and client in shared.go, the tool registry in review_cmd.go) are routed through
+# the bridge; the build stops if any no longer matches exactly once.
+#
+#   ./build.sh          build if bin/ocr is missing or older than go.mod or the bridge
+#   ./build.sh --force  always build
+#   ./build.sh --test   build, then run the bridge's tests inside OCR's package
+set -euo pipefail
+cd "$(dirname "$0")"
+here=$PWD
+mod=github.com/alibaba/open-code-review
+
+command -v go >/dev/null || { echo "Go is required: brew install go (or https://go.dev/dl)" >&2; exit 1; }
+if [[ "${1:-}" == "" && -x bin/ocr && bin/ocr -nt go.mod && bin/ocr -nt go.sum && bin/ocr -nt bridge/bridge.go ]]; then
+  exit 0
+fi
+
+ver=$(go list -m -f '{{.Version}}' "$mod")
+go mod download "$mod"
+src=$(go list -m -f '{{.Dir}}' "$mod")
+work=$(mktemp -d)
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+cp -R "$src/." "$work/"
+chmod -R u+w "$work"
+
+route() { # file, OCR's text, ours: replace exactly one occurrence
+  local n
+  n=$(grep -cF -- "$2" "$work/$1" || true)
+  [[ "$n" == 1 ]] || { echo "build.sh: expected one '$2' in $1, found $n; OCR changed it, update build.sh" >&2; exit 1; }
+  OLD="$2" NEW="$3" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/' "$work/$1"
+}
+route cmd/opencodereview/shared.go 'llm.ResolveEndpointWithOptions(cfgPath, resolveOpts)' 'bridgeResolveEndpoint(cfgPath, resolveOpts)'
+route cmd/opencodereview/shared.go 'llm.NewLLMClient(ep, retryCollector, rawHolder)' 'bridgeNewClient(ep, retryCollector, rawHolder)'
+route cmd/opencodereview/review_cmd.go 'tools := buildToolRegistryWithCodeAccess(rt.Collector, codeTools.reader, codeTools.access)' \
+  'tools := bridgeTools(buildToolRegistryWithCodeAccess(rt.Collector, codeTools.reader, codeTools.access), cc.Template)'
+cp bridge/bridge.go "$work/cmd/opencodereview/zz_claude_bridge.go"
+
+mkdir -p bin
+(cd "$work" && go build -trimpath -ldflags "-X main.Version=${ver#v}+claude-code" -o "$here/bin/ocr" ./cmd/opencodereview)
+if [[ "${1:-}" == "--test" ]]; then
+  cp bridge/bridge_test.go "$work/cmd/opencodereview/zz_claude_bridge_test.go"
+  (cd "$work" && go test ./cmd/opencodereview -run 'TestBridge' -count=1)
+fi
+echo "built bin/ocr: Open Code Review $ver with the claude-code bridge"

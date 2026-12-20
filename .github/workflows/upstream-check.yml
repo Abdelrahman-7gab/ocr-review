@@ -1,9 +1,11 @@
 name: Upstream check
 
-# Daily: when an Open Code Review release changes a file we copy (prompts,
-# tools.json) or port (Go code native.py follows) since PINNED in native.py,
-# open an issue with the diffs (one issue per release).
+# Daily: when Open Code Review publishes a release newer than the one go.mod pins,
+# build it with our bridge and open an issue saying whether the bump is clean
+# (one issue per release). On every push: build and run the bridge tests.
 on:
+  push:
+    paths: ["go.mod", "go.sum", "build.sh", "bridge/**", ".github/**"]
   schedule:
     - cron: "41 6 * * *" # 06:41 UTC every day
   workflow_dispatch:
@@ -18,17 +20,33 @@ permissions:
   issues: write
 
 jobs:
-  check:
+  build:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build Open Code Review with the bridge and run its tests
+        run: ./build.sh --force --test
+
+  check:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
       - uses: actions/setup-node@v4
         with:
           node-version: 24
       - name: Clone upstream (history and tags, file contents on demand)
         run: git clone --quiet --filter=blob:none --no-checkout https://github.com/alibaba/open-code-review.git "$RUNNER_TEMP/upstream"
-      - name: Check upstream for changes to the files we follow
+      - name: Build the newest release with the bridge; open an issue if it is newer than go.mod
         env:
           GH_TOKEN: ${{ github.token }}
           ISSUE_REPO: ${{ github.repository }}

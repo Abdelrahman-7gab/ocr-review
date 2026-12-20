@@ -1,25 +1,19 @@
-ocr-review: Open Code Review's native review pipeline, run through Claude Code subagents.
+ocr-review: Open Code Review's own review, with Claude Code subagents as its model.
 Copyright 2026 Abdelrahman Hegab.
 
-This product includes material from Open Code Review
-(https://github.com/alibaba/open-code-review), Copyright 2026 alibaba/open-code-review
-Contributors, licensed under the Apache License 2.0 (prompts/LICENSE-open-code-review),
-at commit 8f9b1b57f4f18a4948f5ee8c8b244a7082f420bf (release v1.14.14):
+build.sh builds a binary from Open Code Review (https://github.com/alibaba/open-code-review),
+Copyright 2026 alibaba/open-code-review Contributors, licensed under the Apache License 2.0,
+at the release go.mod pins. This repository does not include Open Code Review's source;
+build.sh downloads it through the Go module proxy, checked against go.sum.
 
-- prompts/*.md and prompts/tools.json are copied unmodified from
-  internal/config/template/prompts/ and internal/config/toolsconfig/tools.json.
-- native.py embeds, verbatim, OCR's review-filter tool definitions (internal/agent/agent.go:
-  filterTools), its tool "side" wording (internal/config/toolsconfig/comparison.go) and its
-  final-round message (internal/reviewtask/task.go).
-- native.py is a Python port of OCR's deterministic review code: diff loading and parsing
-  (internal/diff/git.go, parser.go, quotedpath.go), grouping (internal/agent/grouping.go),
-  prompt assembly and round bookkeeping (internal/agent/agent.go, util.go), comment
-  positioning and re-location (internal/diff/resolver.go, relocation.go), and comment
-  normalisation (internal/tool/code_comment.go).
-
-Changes relative to Open Code Review's native mode: model calls are made by Claude Code
-subagents instead of an API provider, and a <harness> block maps OCR's tools onto Claude
-Code's tools. README.md, "What differs from OCR's native mode", lists every other difference.
+Changes the build makes to Open Code Review: it adds bridge/bridge.go to
+cmd/opencodereview. In cmd/opencodereview/shared.go it replaces
+llm.ResolveEndpointWithOptions with bridgeResolveEndpoint and llm.NewLLMClient with
+bridgeNewClient. In cmd/opencodereview/review_cmd.go it wraps the tool registry the review
+builds in bridgeTools, which hands it to the bridge so `ocr bridge tool` can run it. All
+three fall through to the originals for every provider other than claude-code.
+bridge/bridge.go quotes OCR's final-round message (internal/reviewtask/task.go) and its
+tool-failure messages (internal/reviewtask/tool_failure_streak.go, tools.go) verbatim. README.md, "What differs from OCR", lists the behavioural differences.
 
 This project is not affiliated with or endorsed by Alibaba Group or the Open Code Review
 maintainers.
