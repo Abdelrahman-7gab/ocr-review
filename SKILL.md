@@ -5,7 +5,7 @@ description: >
   Alibaba Open Code Review's own `ocr review`, unmodified, on the user's Claude
   subscription with no API key. The skill builds OCR's CLI from its Go source at
   a pinned release plus one bridge file; with `--provider claude-code` every model
-  call OCR makes (grouping, plan, each review round, re-location, the
+  call OCR makes (grouping, optional plan, each review round, re-location, the
   fact-checking filter) is answered by a Claude subagent, all on one model, while
   OCR's code does everything else. Use when the user asks for an OCR review, an
   "ocr-review", or a thorough or full-coverage review of a large change, or when
@@ -39,7 +39,7 @@ Run with `run_in_background: true`:
 ```bash
 OCR_BRIDGE_DIR=$OUT ~/.claude/skills/ocr-review/bin/ocr review --provider claude-code \
   --model <opus|sonnet> --timeout 0 --format json --audience agent --output $OUT/result.json \
-  --repo <repo> [--from <base> [--to <head>] | --commit <sha>] [--effort low|medium|high] \
+  --repo <repo> [--from <base> [--to <head>] | --commit <sha>] [--effort low|medium|high] [--plan] \
   [--background-file <file> | --background "<text>"] [--rule <rule.json>] [--exclude <globs>] \
   > $OUT/review.log 2>&1
 ```
@@ -56,6 +56,9 @@ Every flag after `--output` is OCR's own; `ocr review --help` lists them all.
   `{"rules": [{"path": "**/*", "rule": "/abs/path/code-rules.md", "merge_system_rule": true}]}`.
   The project's `.opencodereview/rule.json` applies as in OCR.
 - **Effort:** review rounds per group, 1 / 2 (default) / 3.
+- **Planning:** off by default, as in OCR since v1.14.17. `--plan` adds a planning request per group
+  before its first round; OCR still skips it for small changes. Pass it when the user asks for
+  planning.
 - **Language:** reviewers answer in OCR's language setting, `OCR_LANGUAGE` (default English).
 
 `--timeout 0` matters: without it OCR gives up on a group while a subagent is still working.

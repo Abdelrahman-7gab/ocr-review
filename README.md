@@ -13,7 +13,7 @@ lines of OCR's are routed through that file: the model endpoint and client in `s
 the tool registry in `review_cmd.go`. The build stops if any of them ever changes.
 
 With `--provider claude-code` the bridge replaces OCR's HTTP model client:
-- Every request OCR makes is written to a prompt file: grouping, plan, each review round,
+- Every request OCR makes is written to a prompt file: grouping, plan (only with `--plan`), each review round,
   re-location, the review filter, memory compression.
 - A Claude subagent answers it.
 - The answer goes back into OCR as the model's response.
