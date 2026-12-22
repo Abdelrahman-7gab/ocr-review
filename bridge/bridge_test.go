@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -84,6 +85,34 @@ func TestBridgeTextAnswerAndBadAnswer(t *testing.T) {
 	}
 	if _, err := parseAnswer("4", []byte(`not json`)); err == nil {
 		t.Fatal("invalid JSON must fail")
+	}
+}
+
+// Subagents paste the tool command into Bash, which eats unquoted backslashes and spaces.
+func TestBridgeToolCommandSurvivesBash(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "with space")
+	bin := filepath.Join(dir, "ocr")
+	prompt := renderPrompt(bridgeRequest{ID: "0001", Task: "main_task"}, bin, dir)
+	want := "'" + filepath.ToSlash(bin) + "' bridge tool '" + filepath.ToSlash(dir) + "' 0001 <<'CALLS'"
+	if !strings.Contains(prompt, want) {
+		t.Fatalf("prompt lacks %q:\n%s", want, prompt)
+	}
+}
+
+func TestBridgeProcessAlive(t *testing.T) {
+	if !processAlive(os.Getpid()) {
+		t.Fatal("this process is alive")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if processAlive(pid) {
+		t.Fatal("an exited process must not count as alive")
 	}
 }
 

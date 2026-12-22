@@ -12,8 +12,8 @@ github.com/alecthomas/chroma/v2 v2.14.0 h1:R3+wzpnUArGcQz7fCETQBzO5n9IMNi13iIs46
 github.com/alecthomas/chroma/v2 v2.14.0/go.mod h1:QolEbTfmUHIMVpBqxeDnNBj2uoeI4EbYP4i6n68SG4I=
 github.com/alecthomas/repr v0.4.0 h1:GhI2A8MACjfegCPVq9f1FLvIBS+DrQ2KQBFZP1iFzXc=
 github.com/alecthomas/repr v0.4.0/go.mod h1:Fr0507jx4eOXV7AlPV6AVZLYrLIuIeSOWtW57eE/O/4=
-github.com/alibaba/open-code-review v1.14.17 h1:vtekdjaTR25ZZFhpP5DyR8Nc6rfa1Jflz1gCglolyTk=
-github.com/alibaba/open-code-review v1.14.17/go.mod h1:RI5ugOFQMUP4h/hNDlJJgqy7foO7GFZ6PGQh9/f2g6A=
+github.com/alibaba/open-code-review v1.15.0 h1:DELXfAdi/s/9RpTcVtE1oE3joKzJiM+EUod0X/gLtpI=
+github.com/alibaba/open-code-review v1.15.0/go.mod h1:RI5ugOFQMUP4h/hNDlJJgqy7foO7GFZ6PGQh9/f2g6A=
 github.com/anthropics/anthropic-sdk-go v1.63.1 h1:M9dIoZzUWB453ulVpBkQp3FX0769udzrTscDrsJk1w4=
 github.com/anthropics/anthropic-sdk-go v1.63.1/go.mod h1:3EfIfmFqxH6rbiLcIP4tPFyXL/IHakx2wDG4OU+TIEI=
 github.com/atotto/clipboard v0.1.4 h1:EH0zSVneZPSuFR11BlR9YppQTVDbh5+16AmcJi4g1z4=

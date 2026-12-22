@@ -8,8 +8,8 @@ needs no API key or OCR model provider.
 ## How it works
 
 `build.sh` builds OCR's CLI from OCR's Go source at the release `go.mod` pins (`go.sum`
-checks the download) and adds one file of ours, [`bridge/bridge.go`](bridge/bridge.go). Three
-lines of OCR's are routed through that file: the model endpoint and client in `shared.go` and
+checks the download) and adds our bridge, [`bridge/bridge.go`](bridge/bridge.go) and a small
+per-OS process check. Three lines of OCR's are routed through it: the model endpoint and client in `shared.go` and
 the tool registry in `review_cmd.go`. The build stops if any of them ever changes.
 
 With `--provider claude-code` the bridge replaces OCR's HTTP model client:
@@ -32,10 +32,12 @@ untouched.
 ## Install
 
 ```bash
-brew install go        # or https://go.dev/dl
+brew install go        # Windows: winget install GoLang.Go; or https://go.dev/dl
 git clone https://github.com/Abdelrahman-7gab/ocr-review ~/.claude/skills/ocr-review
 ~/.claude/skills/ocr-review/build.sh
 ```
+
+On Windows, run `build.sh` in Git Bash.
 
 Then ask Claude Code for "an OCR review of this branch against main".
 [SKILL.md](SKILL.md) is the procedure Claude follows.

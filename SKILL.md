@@ -20,8 +20,8 @@ subagents answer them; you pass files between the two. Keep prompts and diffs ou
 context: pass paths, read only short outputs.
 
 `$SKILL` is `~/.claude/skills/ocr-review`; write it out in full in every command. `$OUT` is a fresh
-directory in your scratchpad. Requirements: git and Go (`brew install go`, only with the user's
-go-ahead).
+directory in your scratchpad. Requirements: git and Go (`brew install go`, or `winget install
+GoLang.Go` on Windows; only with the user's go-ahead). On Windows run every command here in Git Bash.
 
 ## 1. Build (once; instant when up to date)
 
@@ -29,7 +29,7 @@ go-ahead).
 ~/.claude/skills/ocr-review/build.sh
 ```
 
-It builds `$SKILL/bin/ocr`: Open Code Review at the release `go.mod` pins, plus `bridge/bridge.go`.
+It builds `$SKILL/bin/ocr`: Open Code Review at the release `go.mod` pins, plus the bridge in `bridge/`.
 The first build downloads OCR's source and takes about a minute.
 
 ## 2. Start the review (in the background)
@@ -124,7 +124,7 @@ available and the caller asked for it, use it. Fix code only when the user asked
 
 ## Notes
 
-- Never edit `bin/` or OCR's source. The Claude side lives only in `bridge/bridge.go`, which writes
+- Never edit `bin/` or OCR's source. The Claude side lives only in `bridge/`, which writes
   each request as a prompt with a `<harness>` block.
 - Review-round subagents read code only through `ocr bridge tool`, which runs OCR's own read tools
   inside the review (its snapshot, its sides, its limits). The tools stop working once the review

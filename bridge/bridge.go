@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// ocr-review's bridge: the one file it adds to Open Code Review's CLI. build.sh copies it
-// into cmd/opencodereview and routes loadLLMRuntime's endpoint and client through
+// ocr-review's bridge, added to Open Code Review's CLI. build.sh copies it (and the
+// per-OS alive_*.go) into cmd/opencodereview and routes loadLLMRuntime's endpoint and client through
 // bridgeResolveEndpoint and bridgeNewClient. Everything else is OCR's own review.
 //
 // With --provider claude-code, every model request OCR makes (grouping, plan, each
@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/alibaba/open-code-review/internal/config/template"
@@ -222,13 +221,13 @@ func renderPrompt(r bridgeRequest, bin, dir string) string {
 			"file_find): OCR runs them for you inside this review, on the exact version under review. Call them "+
 			"through Bash, one turn per command, with one call or a JSON array of calls (several calls in one "+
 			"command count as one turn, as in OCR):\n\n"+
-			"%[1]s bridge tool %[2]s %[3]s <<'CALLS'\n"+
+			"'%[1]s' bridge tool '%[2]s' %[3]s <<'CALLS'\n"+
 			"[{\"name\": \"file_read\", \"arguments\": {\"path\": \"...\"}}, {\"name\": \"code_search\", \"arguments\": {...}}]\n"+
 			"CALLS\n\n"+
 			"It prints each result as OCR would hand it to its model. Do not read the repository any other way "+
 			"(no Read, Grep, Glob or git): this review sees only what OCR's tools return. When you are done, put "+
 			"every code_comment call (one call may carry several comments) followed by task_done in your answer "+
-			"file; those two never go through the command.\n\n", bin, dir, r.ID)
+			"file; those two never go through the command.\n\n", filepath.ToSlash(bin), filepath.ToSlash(dir), r.ID)
 	} else if len(r.Tools) > 0 {
 		b.WriteString("Answer only by calling the tools above, following the instructions in the conversation. " +
 			"Use no tools of your own other than Write.\n\n")
@@ -353,7 +352,7 @@ func reviewAlive(dir string) bool {
 		return true // the review has not made its client yet
 	}
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	return err == nil && syscall.Kill(pid, 0) == nil
+	return err == nil && processAlive(pid)
 }
 
 // ---------- OCR's read tools, run inside the review ----------

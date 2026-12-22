@@ -1,19 +1,28 @@
 #!/usr/bin/env bash
 # Builds bin/ocr: Open Code Review's own CLI, at the version go.mod pins (go.sum checks
-# the source), plus bridge/bridge.go. Three lines of OCR's cmd/opencodereview (the model
+# the source), plus the bridge in bridge/. Three lines of OCR's cmd/opencodereview (the model
 # endpoint and client in shared.go, the tool registry in review_cmd.go) are routed through
 # the bridge; the build stops if any no longer matches exactly once.
 #
-#   ./build.sh          build if bin/ocr is missing or older than go.mod or the bridge
+#   ./build.sh          build if bin/ocr is missing or older than go.mod, go.sum or the bridge
 #   ./build.sh --force  always build
-#   ./build.sh --test   build, then run the bridge's tests inside OCR's package
+#   ./build.sh --test   always build, then run the bridge's tests inside OCR's package
 set -euo pipefail
 cd "$(dirname "$0")"
 here=$PWD
 mod=github.com/alibaba/open-code-review
 
 command -v go >/dev/null || { echo "Go is required: brew install go (or https://go.dev/dl)" >&2; exit 1; }
-if [[ "${1:-}" == "" && -x bin/ocr && bin/ocr -nt go.mod && bin/ocr -nt go.sum && bin/ocr -nt bridge/bridge.go ]]; then
+force='' tests=''
+for arg in "$@"; do
+  case "$arg" in
+    --force) force=1 ;;
+    --test) tests=1 ;;
+    *) echo "build.sh: unknown option $arg" >&2; exit 2 ;;
+  esac
+done
+exe=$(go env GOEXE) # .exe on Windows
+if [[ -z "$force$tests" && -x "bin/ocr$exe" && -z "$(find go.mod go.sum bridge -newer "bin/ocr$exe")" ]]; then
   exit 0
 fi
 
@@ -36,10 +45,12 @@ route cmd/opencodereview/shared.go 'llm.NewLLMClient(ep, retryCollector, rawHold
 route cmd/opencodereview/review_cmd.go 'tools := buildToolRegistryWithCodeAccess(rt.Collector, codeTools.reader, codeTools.access)' \
   'tools := bridgeTools(buildToolRegistryWithCodeAccess(rt.Collector, codeTools.reader, codeTools.access), cc.Template)'
 cp bridge/bridge.go "$work/cmd/opencodereview/zz_claude_bridge.go"
+cp bridge/alive_unix.go "$work/cmd/opencodereview/zz_claude_alive_unix.go"
+cp bridge/alive_windows.go "$work/cmd/opencodereview/zz_claude_alive_windows.go"
 
 mkdir -p bin
-(cd "$work" && go build -trimpath -ldflags "-X main.Version=${ver#v}+claude-code" -o "$here/bin/ocr" ./cmd/opencodereview)
-if [[ "${1:-}" == "--test" ]]; then
+(cd "$work" && go build -trimpath -ldflags "-X main.Version=${ver#v}+claude-code" -o "$here/bin/ocr$exe" ./cmd/opencodereview)
+if [[ -n "$tests" ]]; then
   cp bridge/bridge_test.go "$work/cmd/opencodereview/zz_claude_bridge_test.go"
   (cd "$work" && go test ./cmd/opencodereview -run 'TestBridge' -count=1)
 fi
