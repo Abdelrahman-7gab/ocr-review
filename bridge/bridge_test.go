@@ -88,14 +88,29 @@ func TestBridgeTextAnswerAndBadAnswer(t *testing.T) {
 	}
 }
 
-// Subagents paste the tool command into Bash, which eats unquoted backslashes and spaces.
-func TestBridgeToolCommandSurvivesBash(t *testing.T) {
+// Subagents paste the tool command into a shell: Bash eats unquoted backslashes and spaces,
+// and PowerShell has no heredoc and needs & to run a quoted path.
+func TestBridgeToolCommandSurvivesShells(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "with space")
 	bin := filepath.Join(dir, "ocr")
 	prompt := renderPrompt(bridgeRequest{ID: "0001", Task: "main_task"}, bin, dir)
-	want := "'" + filepath.ToSlash(bin) + "' bridge tool '" + filepath.ToSlash(dir) + "' 0001 <<'CALLS'"
-	if !strings.Contains(prompt, want) {
-		t.Fatalf("prompt lacks %q:\n%s", want, prompt)
+	cmd := "'" + filepath.ToSlash(bin) + "' bridge tool '" + filepath.ToSlash(dir) + "' 0001"
+	for _, want := range []string{"\n" + cmd + " <<'CALLS'\n", "\n'@ | & " + cmd + "\n"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, prompt)
+		}
+	}
+}
+
+// Windows PowerShell puts a byte order mark in front of UTF-8 it writes or pipes.
+func TestBridgeByteOrderMark(t *testing.T) {
+	if _, err := parseAnswer("1", []byte("\ufeff{\"content\": \"ok\"}")); err != nil {
+		t.Fatal(err)
+	}
+	// Parsed calls get as far as the missing review; unparsed ones would say "not valid JSON".
+	_, err := bridgeToolTurn(filepath.Join(t.TempDir(), "none"), "1", []byte("\ufeff[{\"name\": \"file_read\"}]"))
+	if err == nil || !strings.Contains(err.Error(), "is the review running") {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -165,5 +180,26 @@ func TestBridgeToolTurns(t *testing.T) {
 	res, err := bridgeToolTurn(dir, "0008", []byte(`{"name":"no_such_tool"}`))
 	if err != nil || res[0].Result != tool.NotAvailableMsg {
 		t.Fatalf("other request: %v %+v", err, res)
+	}
+}
+
+func TestBridgeHalfWrittenAnswer(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "0001.json")
+	half := []byte(`{"content": "o`)
+	if err := os.WriteFile(path, half, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !halfWritten(path, half) {
+		t.Fatal("broken JSON written just now must be waited for")
+	}
+	if halfWritten(path, []byte(`{"content": "ok"}`)) {
+		t.Fatal("whole JSON must be taken at once")
+	}
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if halfWritten(path, half) {
+		t.Fatal("broken JSON left alone must be reported")
 	}
 }

@@ -12,7 +12,6 @@ cd "$(dirname "$0")"
 here=$PWD
 mod=github.com/alibaba/open-code-review
 
-command -v go >/dev/null || { echo "Go is required: brew install go (or https://go.dev/dl)" >&2; exit 1; }
 force='' tests=''
 for arg in "$@"; do
   case "$arg" in
@@ -21,10 +20,14 @@ for arg in "$@"; do
     *) echo "build.sh: unknown option $arg" >&2; exit 2 ;;
   esac
 done
-exe=$(go env GOEXE) # .exe on Windows
+case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=.exe ;; *) exe='' ;; esac
 if [[ -z "$force$tests" && -x "bin/ocr$exe" && -z "$(find go.mod go.sum bridge -newer "bin/ocr$exe")" ]]; then
   exit 0
 fi
+
+# A shell opened before Go was installed does not have it on PATH yet.
+command -v go >/dev/null || PATH="$PATH:/c/Program Files/Go/bin:/usr/local/go/bin:/opt/homebrew/bin"
+command -v go >/dev/null || { echo "Go is required: brew install go, winget install GoLang.Go, or https://go.dev/dl" >&2; exit 1; }
 
 ver=$(go list -m -f '{{.Version}}' "$mod")
 go mod download "$mod"

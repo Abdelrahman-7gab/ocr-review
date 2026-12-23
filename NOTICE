@@ -1,4 +1,4 @@
-ocr-review: Open Code Review's own review, with Claude Code subagents as its model.
+ocr-review: Open Code Review's own review, with a coding agent's subagents as its model.
 Copyright 2026 Abdelrahman Hegab.
 
 build.sh builds a binary from Open Code Review (https://github.com/alibaba/open-code-review),

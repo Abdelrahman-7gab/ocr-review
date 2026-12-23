@@ -6,12 +6,13 @@
 //
 // With --provider claude-code, every model request OCR makes (grouping, plan, each
 // review round, re-location, filter, memory compression) is written to
-// $OCR_BRIDGE_DIR/prompts/<id>.md and answered by a Claude Code subagent, which writes
+// $OCR_BRIDGE_DIR/prompts/<id>.md and answered by a subagent of the coding agent running the skill, which writes
 // $OCR_BRIDGE_DIR/responses/<id>.json. `ocr bridge next` hands the open requests to the
 // coordinator. Any other provider goes through OCR's resolver and client untouched.
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,7 +48,7 @@ func bridgeResolveEndpoint(cfgPath string, opts llm.ResolveOptions) (llm.Resolve
 	}
 	model := opts.Model
 	if model == "" {
-		model = "claude"
+		model = "agent"
 	}
 	return llm.ResolvedEndpoint{Model: model, Provider: bridgeProvider, Protocol: llm.ProtocolAnthropic,
 		Source: "claude-code bridge", AmbientAuth: true}, nil
@@ -141,7 +142,7 @@ func (c *bridgeClient) CompletionsWithCtx(ctx context.Context, req llm.ChatReque
 		return nil, err
 	}
 	for {
-		if raw, err := os.ReadFile(r.Response); err == nil {
+		if raw, err := os.ReadFile(r.Response); err == nil && !halfWritten(r.Response, raw) {
 			return parseAnswer(id, raw)
 		}
 		select {
@@ -152,9 +153,19 @@ func (c *bridgeClient) CompletionsWithCtx(ctx context.Context, req llm.ChatReque
 	}
 }
 
+// halfWritten reports whether an answer may still be on its way to disk: not every agent
+// writes files in one step, so broken JSON counts only once the file has been left alone.
+func halfWritten(path string, raw []byte) bool {
+	if json.Valid(trimBOM(raw)) {
+		return false
+	}
+	st, err := os.Stat(path)
+	return err == nil && time.Since(st.ModTime()) < 3*time.Second
+}
+
 func parseAnswer(id string, raw []byte) (*llm.ChatResponse, error) {
 	var a bridgeAnswer
-	if err := json.Unmarshal(raw, &a); err != nil {
+	if err := json.Unmarshal(trimBOM(raw), &a); err != nil {
 		return nil, fmt.Errorf("bridge response %s is not valid JSON: %w", id, err)
 	}
 	if a.Error != "" {
@@ -182,6 +193,9 @@ func parseAnswer(id string, raw []byte) (*llm.ChatResponse, error) {
 	}
 	return &llm.ChatResponse{ID: "bridge-" + id, Choices: []llm.Choice{{Message: msg, FinishReason: finish}}}, nil
 }
+
+// trimBOM drops the UTF-8 byte order mark Windows PowerShell puts in front of what it writes.
+func trimBOM(b []byte) []byte { return bytes.TrimPrefix(b, []byte("\ufeff")) }
 
 func messageText(m llm.Message) string {
 	if s, ok := m.Content.(string); ok {
@@ -219,23 +233,25 @@ func renderPrompt(r bridgeRequest, bin, dir string) string {
 	if r.Task == "main_task" {
 		fmt.Fprintf(&b, "Investigate only through OCR's own read tools above (file_read, file_read_diff, code_search, "+
 			"file_find): OCR runs them for you inside this review, on the exact version under review. Call them "+
-			"through Bash, one turn per command, with one call or a JSON array of calls (several calls in one "+
-			"command count as one turn, as in OCR):\n\n"+
+			"from a shell, one turn per command, with one call or a JSON array of calls (several calls in one "+
+			"command count as one turn, as in OCR). In Bash (including Git Bash):\n\n"+
 			"'%[1]s' bridge tool '%[2]s' %[3]s <<'CALLS'\n"+
 			"[{\"name\": \"file_read\", \"arguments\": {\"path\": \"...\"}}, {\"name\": \"code_search\", \"arguments\": {...}}]\n"+
 			"CALLS\n\n"+
+			"In PowerShell, send the same JSON this way instead (write non-ASCII characters as \\uXXXX):\n\n"+
+			"@'\n[...]\n'@ | & '%[1]s' bridge tool '%[2]s' %[3]s\n\n"+
 			"It prints each result as OCR would hand it to its model. Do not read the repository any other way "+
-			"(no Read, Grep, Glob or git): this review sees only what OCR's tools return. When you are done, put "+
+			"(no file, search or git tools of your own): this review sees only what OCR's tools return. When you are done, put "+
 			"every code_comment call (one call may carry several comments) followed by task_done in your answer "+
 			"file; those two never go through the command.\n\n", filepath.ToSlash(bin), filepath.ToSlash(dir), r.ID)
 	} else if len(r.Tools) > 0 {
 		b.WriteString("Answer only by calling the tools above, following the instructions in the conversation. " +
-			"Use no tools of your own other than Write.\n\n")
+			"Use no tools of your own except to write your answer file.\n\n")
 	} else {
 		b.WriteString("Answer with text only, following the instructions in the conversation. Use no tools of " +
-			"your own other than Write.\n\n")
+			"your own except to write your answer file.\n\n")
 	}
-	fmt.Fprintf(&b, "Write your answer with the Write tool to %s as JSON:\n", r.Response)
+	fmt.Fprintf(&b, "Write your answer to the file %s as UTF-8 JSON, in one go (with your file-writing tool if you have one):\n", r.Response)
 	if len(r.Tools) > 0 {
 		b.WriteString(`{"tool_calls": [{"name": "<tool>", "arguments": {...}}, ...]}` +
 			"\n(add \"content\": \"...\" only for text you want to say besides the calls).\n")
@@ -258,7 +274,7 @@ func writeAtomic(path string, data []byte) error {
 
 var bridgeCmd = &cobra.Command{
 	Use:    "bridge",
-	Short:  "Claude Code bridge for --provider claude-code (ocr-review)",
+	Short:  "Coding-agent bridge for --provider claude-code (ocr-review)",
 	Hidden: true,
 	Args:   cobra.NoArgs,
 	RunE:   func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
@@ -539,7 +555,7 @@ var bridgeToolCmd = &cobra.Command{
 
 func bridgeToolTurn(dir, request string, raw []byte) ([]toolResult, error) {
 	var calls []toolCall
-	text := strings.TrimSpace(string(raw))
+	text := strings.TrimSpace(string(trimBOM(raw)))
 	if strings.HasPrefix(text, "[") {
 		if err := json.Unmarshal([]byte(text), &calls); err != nil {
 			return nil, fmt.Errorf("calls are not valid JSON: %w", err)

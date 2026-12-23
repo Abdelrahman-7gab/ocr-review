@@ -1,8 +1,8 @@
 # ocr-review
 
-A [Claude Code](https://claude.com/claude-code) skill that runs
-[Open Code Review](https://github.com/alibaba/open-code-review)'s own `ocr review`,
-unmodified, with Claude Code subagents as its model. It uses your Claude subscription and
+A skill for coding agents ([Claude Code](https://claude.com/claude-code), Codex, Antigravity,
+Gemini CLI) that runs [Open Code Review](https://github.com/alibaba/open-code-review)'s own `ocr review`,
+unmodified, with the agent's own subagents as its model. It uses that agent's subscription and
 needs no API key or OCR model provider.
 
 ## How it works
@@ -12,10 +12,10 @@ checks the download) and adds our bridge, [`bridge/bridge.go`](bridge/bridge.go)
 per-OS process check. Three lines of OCR's are routed through it: the model endpoint and client in `shared.go` and
 the tool registry in `review_cmd.go`. The build stops if any of them ever changes.
 
-With `--provider claude-code` the bridge replaces OCR's HTTP model client:
+With `--provider claude-code` (the bridge's name, whichever agent runs it) the bridge replaces OCR's HTTP model client:
 - Every request OCR makes is written to a prompt file: grouping, plan (only with `--plan`), each review round,
   re-location, the review filter, memory compression.
-- A Claude subagent answers it.
+- A subagent answers it.
 - The answer goes back into OCR as the model's response.
 - In a review round, the subagent investigates only through OCR's own read tools
   (`file_read`, `file_read_diff`, `code_search`, `file_find`). It calls them with
@@ -39,8 +39,25 @@ git clone https://github.com/Abdelrahman-7gab/ocr-review ~/.claude/skills/ocr-re
 
 On Windows, run `build.sh` in Git Bash.
 
-Then ask Claude Code for "an OCR review of this branch against main".
-[SKILL.md](SKILL.md) is the procedure Claude follows.
+Other agents use the same folder through a link, so there is one copy to update:
+
+| Agent | Link to the folder |
+|---|---|
+| Codex, Gemini CLI | `~/.agents/skills/ocr-review` |
+| Antigravity | `~/.gemini/config/skills/ocr-review` |
+
+```bash
+mkdir -p ~/.agents/skills && ln -s ~/.claude/skills/ocr-review ~/.agents/skills/ocr-review
+```
+
+On Windows, make a junction instead, in PowerShell:
+
+```powershell
+New-Item -ItemType Junction -Path "$HOME\.agents\skills\ocr-review" -Target "$HOME\.claude\skills\ocr-review"
+```
+
+Then ask the agent for "an OCR review of this branch against main".
+[SKILL.md](SKILL.md) is the procedure it follows.
 
 A team rulebook goes in an OCR rule file, as in OCR:
 
@@ -50,7 +67,7 @@ A team rulebook goes in an OCR rule file, as in OCR:
 
 ## What differs from OCR
 
-These are necessary because the model is a Claude Code subagent, not an API call:
+These are necessary because the model is a coding agent's subagent, not an API call:
 
 - **One answer per review round.** OCR's model gets each tool result back in the same
   conversation. A subagent instead runs OCR's tools through `ocr bridge tool` during its
@@ -66,7 +83,8 @@ These are necessary because the model is a Claude Code subagent, not an API call
 
 Choices, each optional:
 
-- **Model.** `--model opus` (default) or `sonnet`, for every request in a run.
+- **Model.** One model for every request in a run: `opus` (default) or `sonnet` in Claude Code, the
+  session's model in other agents.
 - **Extra check** (only when asked): a subagent re-checks critical and high findings against
   the code. Rejected findings are listed apart, and OCR's original severity is kept.
 
