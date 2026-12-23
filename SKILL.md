@@ -72,6 +72,9 @@ OCR_BRIDGE_DIR=$OUT $SKILL/bin/ocr review --provider claude-code \
   > $OUT/review.log 2>&1
 ```
 
+In PowerShell, end the command with `> $OUT/review.log 2>&1; exit $LASTEXITCODE`: without the `exit`,
+Windows PowerShell reports 1 for a successful review, because OCR writes its progress to stderr.
+
 Every flag after `--output` is OCR's own; `ocr review --help` lists them all.
 
 - **Provider:** always `claude-code`, in every agent. It is only the bridge's name.
