@@ -14,7 +14,7 @@
 //   PIN=vX.Y.Z    pretend go.mod pins this;  RELEASE=vX.Y.Z  pretend this is the newest release
 //   SKIP_BUILD=1  do not build (the issue says so)
 import { readFileSync, mkdtempSync, cpSync, rmSync } from "node:fs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,14 +60,19 @@ const contains = (ancestor, ref) => {
 
 // ---------- the build ----------
 // In a scratch copy, so a local run never touches this checkout's go.mod.
-function tryBuild(tag) {
+// Async on purpose: a blocking build stops Node from retiring its idle connection to GitHub, and
+// a later request that reuses it just as GitHub closes it (about a minute in) crashes the check.
+async function tryBuild(tag) {
   if (process.env.SKIP_BUILD) return { ok: null, log: "build skipped (SKIP_BUILD)" };
   const work = mkdtempSync(join(tmpdir(), "ocr-review-bump-"));
   try {
     cpSync(ROOT, work, { recursive: true, filter: (p) => !/[/\\](\.git|bin)$/.test(p) });
-    const r = spawnSync("bash", ["-c", `set -o pipefail; { go get ${cfg.module}@${tag} && go mod tidy && ./build.sh --force --test; } 2>&1`],
-      { cwd: work, encoding: "utf8", maxBuffer: 64 << 20 });
-    return { ok: r.status === 0, log: (r.stdout || "") + (r.stderr || "") };
+    const child = spawn("bash", ["-c", `set -o pipefail; { go get ${cfg.module}@${tag} && go mod tidy && ./build.sh --force --test; } 2>&1`],
+      { cwd: work, stdio: ["ignore", "pipe", "inherit"] });
+    let log = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => { log += d; });
+    const status = await new Promise((resolve, reject) => child.on("error", reject).on("close", resolve));
+    return { ok: status === 0, log };
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
@@ -97,7 +102,7 @@ async function main() {
   const pin = git("rev-parse", "--verify", `${PIN}^{commit}`).trim();
   if (contains(tag, pin)) { console.log(`✓ go.mod pins ${PIN}, which already includes ${tag}`); return; }
 
-  const build = tryBuild(tag);
+  const build = await tryBuild(tag);
   const bridge = numstat(pin, tag, cfg.bridge);
   const info = numstat(pin, tag, cfg.informational).filter((c) => !c.f.endsWith("_test.go"));
   const total = git("rev-list", "--count", `${pin}..${tag}`).trim();
