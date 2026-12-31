@@ -5,7 +5,7 @@ module ocr-review
 go 1.26.10
 
 require (
-	github.com/alibaba/open-code-review v1.15.3
+	github.com/alibaba/open-code-review v1.15.6
 	github.com/spf13/cobra v1.10.2
 )
 
